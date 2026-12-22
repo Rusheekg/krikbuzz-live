@@ -1,6 +1,7 @@
 import { pool, transaction } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { handle, knownMatch } from '../http.js';
+import { leaderboard } from '../predictions.js';
 import { prediction, validate } from '../schemas.js';
 
 async function predict(id, userId, { innings, over, bucket }) {
@@ -34,11 +35,6 @@ export function predictionRoutes(router) {
   }));
 
   router.get('/:id/leaderboard', validate(), knownMatch, handle(async (req, res) => {
-    const { rows } = await pool.query(`
-      SELECT u.name, coalesce(sum(p.points),0)::int AS points
-      FROM predictions p JOIN users u ON u.id=p.user_id
-      JOIN matches m ON m.id=p.match_id AND m.cycle=p.cycle
-      WHERE m.id=$1 GROUP BY u.id ORDER BY points DESC, u.name`, [req.params.id]);
-    res.json({ leaderboard: rows });
+    res.json({ leaderboard: await leaderboard(pool, req.params.id) });
   }));
 }

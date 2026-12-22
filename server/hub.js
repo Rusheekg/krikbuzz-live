@@ -74,7 +74,7 @@ async function subscribe(socket, url) {
   let cursor = since;
   let buffer = [];
   const pending = new Map();
-  const ends = new Map();
+  const afterBall = new Map();
   const send = message => socket.send(JSON.stringify(message));
 
   function deliver(message, afterSeq) {
@@ -84,8 +84,10 @@ async function subscribe(socket, url) {
       return;
     }
     if (message.type !== 'ball') {
-      if (afterSeq > cursor) ends.set(afterSeq, message);
-      else send(message);
+      if (afterSeq > cursor) {
+        if (!afterBall.has(afterSeq)) afterBall.set(afterSeq, []);
+        afterBall.get(afterSeq).push(message);
+      } else send(message);
       return;
     }
     // Separate PostgreSQL connections can acknowledge commits out of order.
@@ -95,10 +97,8 @@ async function subscribe(socket, url) {
       cursor++;
       send(pending.get(cursor));
       pending.delete(cursor);
-      if (ends.has(cursor)) {
-        send(ends.get(cursor));
-        ends.delete(cursor);
-      }
+      for (const event of afterBall.get(cursor) ?? []) send(event);
+      afterBall.delete(cursor);
     }
   }
 

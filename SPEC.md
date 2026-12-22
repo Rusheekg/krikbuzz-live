@@ -17,7 +17,7 @@ A real-time cricket match centre with AI.
 - WebSocket hub that fans every ball out to every connected fan within 1 second, with replay on reconnect.
 - Ball simulator that runs an always-live demo match (id `demo`), one ball every 3 seconds, in two-innings T20 cycles that never stop.
 - Persistent storage: users, players, matches, balls, predictions, chat.
-- LLM used for phrasing only: commentary (with a deterministic fallback) and Ask answers (computed in code).
+- LLM for commentary (with a deterministic fallback) and phrasing Ask answers (computed in code). P6 adds LLM chat moderation.
 
 ---
 
@@ -94,9 +94,9 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 2. **Restart recovery.** On boot, load each `matches` row (cycle, innings, over, wickets, target, `next_seq`, striker, non-striker and bowler) and resume. `seq` never resets.
 3. **Commentary (async).** Each ball goes into a bounded in-memory queue (max 200). The worker calls the LLM with a 2 s timeout and concurrency 2. If the call fails, times out, is over quota, or the queue is full, it uses the deterministic template built from ball data. Either way it writes `commentary` and `commentary_source` (`llm` or `template`) to the ball row and broadcasts `{"type":"commentary"}`. The live feed never waits on it.
 4. **Reconnect.** Client connects with `since=<last seq>`. Server validates params, subscribes to the room and buffers live messages, replays `balls WHERE seq > since ORDER BY seq LIMIT 1000`, then flushes the buffer skipping any `seq` already sent. If more than 1000 are missing, the server sends `{"type":"replay_truncated","next_since":N}` and the client calls the REST balls endpoint to page through the rest.
-5. **Over completes.** Inside the same transaction as the last legal ball of the over: mark predictions for that over `scored` (only rows still `locked`, so it is idempotent), set points from the bucket, then broadcast `over_scored` and `leaderboard` after commit.
+5. **Over completes.** In the transaction that stores the sixth legal ball or the delivery ending the innings, mark only the over's `locked` predictions `scored`. Set `actual_runs`, `points` and `scored_at`. At innings end also settle predictions for overs that never started. After commit broadcast `over_scored` for the played over and `leaderboard`.
 6. **Prediction request.** One transaction: lock the match row, check the target over has not started and the cycle matches, insert with status `open`. The unique key `(match_id, cycle, user_id, innings, over_no)` is the final guard against double predictions.
-7. **Chat.** Auth (fan or admin), then rate limit (5 messages per 10 s per user per match), then moderation. Abuse returns 422. Success inserts and broadcasts `chat`.
+7. **Chat.** Auth (fan or admin), then rate limit (5 messages per 10 s per user per match), then async moderation. Phase 4 uses a whole-word blocklist for English and common Hindi abuse. P6 adds LLM moderation. Abuse returns 422 without storage or broadcast. Success inserts and broadcasts `chat`.
 8. **Ask.** Intent matcher maps the question to a supported intent. Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. Unsupported questions get a refusal.
 9. **Heartbeat.** Server pings every 15 s and terminates sockets with no pong by the next interval. Dead sockets are removed from the room on close.
 
@@ -125,7 +125,7 @@ krikbuzz-live/
 │   ├── hub.js              # WebSocket rooms, replay, heartbeat
 │   ├── ai.js               # LLM wrapper, commentary worker, quota guard
 │   ├── ask.js              # intents, SQL, computed answers, checks
-│   ├── moderation.js       # LLM classify, blocklist fallback
+│   ├── moderation.js       # async blocklist, LLM classification in P6
 │   └── ratelimit.js
 ├── client/                 # React + Vite
 ├── tests/                  # contract, unit, ws, ask grounding
@@ -202,6 +202,7 @@ Indexes:
 - **Prediction target:** the first over of the current innings with no stored delivery. Its status is `open` until its first delivery is inserted, including a wide or no-ball, then `locked`.
 - **Buckets:** `0-5`, `6-10`, `11+` (runs scored in that over, including extras).
 - **Points:** exact bucket 10. Neighbouring bucket 3. Otherwise 0.
+- **Innings ending mid-over:** score the partial over using all runs made in it, including extras. Predictions for overs in that innings that never start become `scored` with 0 points, `actual_runs` null and `scored_at` set.
 - **Adjacency:** `0-5` ↔ `6-10` ↔ `11+`.
 - **Leaderboard:** sum of `points` per user for the current cycle of the match, with ties ordered by name.
 - **Simulator delivery mix:** weighted runs (0 to 6), occasional wide or no-ball (not legal), wicket roughly 5% of balls. Deterministic seed per cycle so a restart resumes exactly.
@@ -302,7 +303,7 @@ Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the ma
 | 3. Realtime | Thu 24 | Hub rooms, replay, buffered dedupe, heartbeat, dead-socket cleanup, `replay_truncated` | Two tabs in sync; a tab closed for 30 s catches up in order |
 | 4. Predictions, leaderboard, chat | Thu 24 to Fri 25 | Predictions lock and scoring, idempotent over scoring, leaderboard message, chat with rate limit and moderation | Race test passes; 6th message in 10 s gets 429 |
 | 5. AI | Fri 25 | Commentary queue and fallback, quota guard, Ask intents and SQL, grounding check, refusal | Top-scorer answer matches DB; off-topic question refused |
-| 6. Frontend | Thu 24 to Sat 26 (parallel, Claude Code) | Scoreboard, feed, predictions, leaderboard, chat, Ask; states; accessibility | Full flow on a phone viewport in a fresh browser |
+| 6. Frontend | Thu 24 to Sat 26 (parallel, Claude Code) | Scoreboard, feed, predictions, leaderboard, chat, Ask; states; accessibility. Add LLM chat moderation in P6. | Full flow on a phone viewport in a fresh browser |
 | 7. Hardening and docs | Fri 25 to Sat 26 morning | Load test (50 clients), CI green, gitleaks, README (setup, test logins, status, AI usage log), ARCHITECTURE.md, Railway and Render backup check | Load test passes on the live URL; CI green |
 | 8. Freeze and submit | Fri 25 midnight IST freeze; submit Sat 26 by early afternoon | Incognito check, uptime check, form filled, submit with buffer | Submitted before 26 Dec evening |
 

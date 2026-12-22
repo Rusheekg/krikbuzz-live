@@ -1,4 +1,4 @@
-const buckets = ['0-5', '6-10', '11+'];
+export const buckets = Object.freeze(['0-5', '6-10', '11+']);
 const inningsBalls = 20 * 6;
 
 export function isLegal(extraType) {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { pool, transaction } from './db.js';
 import { broadcast, messages } from './hub.js';
+import { scoreOver } from './predictions.js';
 import { inningsOver, isLegal, matchResult, oversString, requiredRate, runRate } from './score.js';
 
 // A counter-based draw lets the database cursor fully determine the next ball.
@@ -125,13 +126,20 @@ export async function tick(matchId, { manual = false } = {}) {
     await saveMatch(client, state);
     const { batter, bowler, ...ball } = row;
     ball.seq = Number(ball.seq);
-    return { ball, scoreboard, result: matchResult(state), batter, bowler };
+    const inningsEnded = state.innings !== ball.innings || state.status === 'intermission';
+    const over = ball.ball_in_over === 6 || inningsEnded
+      ? await scoreOver(client, ball, inningsEnded) : null;
+    return { ball, scoreboard, result: matchResult(state), batter, bowler, over };
   });
   if (!outcome) return null;
 
   // Both the timer and admin route publish only after transaction() commits.
-  const { ball, scoreboard, result, batter, bowler } = outcome;
+  const { ball, scoreboard, result, batter, bowler, over } = outcome;
   broadcast(matchId, messages.ball(ball, batter, bowler, scoreboard));
+  if (over) {
+    broadcast(matchId, messages.overScored(ball.cycle, ball.innings, ball.over_no, over.runs, over.bucket), ball.seq);
+    broadcast(matchId, messages.leaderboard(ball.cycle, over.rows), ball.seq);
+  }
   if (result) broadcast(matchId, messages.matchEnd(ball.cycle, result), ball.seq);
   return { ball, scoreboard, result };
 }

@@ -132,20 +132,65 @@ it('lists matches, simulates through tick, pages balls and rejects intermission'
   await post('simulate', {}, admin).expect(409, { error: 'intermission' });
 });
 
-it.each(['wide', 'noball', null])('locks predictions on the first delivery (%s)', async extra => {
-  let seq = 1;
-  while (nextDelivery({ cycle: 1, next_seq: seq }).extra_type !== extra) seq++;
-  await pool.query('UPDATE matches SET next_seq=$2 WHERE id=$1', [id, seq]);
-  await post('predictions', { ...pick, bucket: 'invalid' }).expect(400);
-  await post('predictions', { ...pick, over: 2 }).expect(409);
+async function selectDelivery(predicate) {
+  const { rows: [match] } = await pool.query('SELECT cycle, next_seq FROM matches WHERE id=$1', [id]);
+  for (let seq = Number(match.next_seq); seq <= 1000; seq++) {
+    if (predicate(nextDelivery({ cycle: match.cycle, next_seq: seq }))) {
+      await pool.query('UPDATE matches SET next_seq=$2 WHERE id=$1', [id, seq]);
+      return;
+    }
+  }
+  throw new Error('No matching delivery');
+}
+
+it('accepts exactly one of two concurrent predictions for the same user and over', async () => {
   const responses = await Promise.all([post('predictions', pick), post('predictions', pick)]);
   expect(responses.map(r => r.status).sort()).toEqual([201, 409]);
   expect(responses.find(r => r.status === 201).body.prediction).toMatchObject({ status: 'open', cycle: 1 });
-  await post('simulate', {}, admin).expect(200);
+  expect((await pool.query('SELECT id FROM predictions WHERE match_id=$1', [id])).rowCount).toBe(1);
+});
+
+it.each(['wide', 'noball', null])('serializes a prediction racing the first delivery (%s)', async extra => {
+  await selectDelivery(d => d.extra_type === extra);
+  await post('predictions', { ...pick, bucket: 'invalid' }).expect(400);
+  await post('predictions', { ...pick, over: 2 }).expect(409);
+  await post('predictions', pick).expect(201);
+  const [, racing] = await Promise.all([
+    post('simulate', {}, admin).expect(200), post('predictions', pick, admin),
+  ]);
+  expect([201, 409]).toContain(racing.status);
   await post('predictions', pick, admin).expect(409);
   const locked = await pool.query('SELECT status FROM predictions WHERE match_id=$1', [id]);
-  expect(locked.rows).toEqual([{ status: 'locked' }]);
+  expect(locked.rows).toEqual(Array(racing.status === 201 ? 2 : 1).fill({ status: 'locked' }));
   await post('predictions', { ...pick, over: 2 }, admin).expect(201);
+});
+
+it('scores the partial over on the last wicket and gives zero for the unplayed over', async () => {
+  await pool.query('UPDATE matches SET wickets=9 WHERE id=$1', [id]);
+  await post('predictions', pick).expect(201);
+  await selectDelivery(d => d.batter_runs === 4);
+  await post('simulate', {}, admin).expect(200);
+  await post('predictions', { ...pick, over: 2 }).expect(201);
+  await selectDelivery(d => d.is_wicket);
+  await post('simulate', {}, admin).expect(200);
+  const { rows } = await pool.query(`
+    SELECT over_no, status, actual_runs, points, scored_at FROM predictions
+    WHERE match_id=$1 ORDER BY over_no`, [id]);
+  expect(rows).toEqual([
+    { over_no: 1, status: 'scored', actual_runs: 4, points: 10, scored_at: expect.any(Date) },
+    { over_no: 2, status: 'scored', actual_runs: null, points: 0, scored_at: expect.any(Date) },
+  ]);
+  await post('predictions', { ...pick, innings: 2 }).expect(201);
+});
+
+it('locks and scores a chase that ends on its opening wide', async () => {
+  await pool.query('UPDATE matches SET innings=2, target=1 WHERE id=$1', [id]);
+  await selectDelivery(d => d.extra_type === 'wide');
+  await post('predictions', { ...pick, innings: 2 }).expect(201);
+  await post('simulate', {}, admin).expect(200);
+  const { rows } = await pool.query(
+    'SELECT status, actual_runs, points FROM predictions WHERE match_id=$1', [id]);
+  expect(rows).toEqual([{ status: 'scored', actual_runs: 1, points: 10 }]);
 });
 
 it('sums current cycle points and sorts ties by name', async () => {

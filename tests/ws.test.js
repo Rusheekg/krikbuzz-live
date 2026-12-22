@@ -5,8 +5,9 @@ import request from 'supertest';
 import WebSocket from 'ws';
 import './testSchema.js';
 import { createApp } from '../server/app.js';
-import { pool } from '../server/db.js';
+import { pool, transaction } from '../server/db.js';
 import { attachHub, broadcast, messages } from '../server/hub.js';
+import { scoreOver } from '../server/predictions.js';
 import { startSimulator, tick } from '../server/sim.js';
 
 let id, server, hub, url;
@@ -49,6 +50,67 @@ async function connect(since = 0, options) {
 }
 
 const range = n => Array.from({ length: n }, (_, i) => i + 1);
+
+async function signup(name) {
+  const { body } = await request(server).post('/api/auth/signup').send({
+    email: randomUUID() + '@example.test', password: 'Test1' + randomUUID(), name,
+  }).expect(201);
+  return 'Bearer ' + body.token;
+}
+
+it('scores a 14-run over once and publishes the same leaderboard as REST', async () => {
+  // Cycle 55 opens with 2, 6, 3, 0, 2, a wide and a wicket.
+  await pool.query('UPDATE matches SET cycle=55 WHERE id=$1', [id]);
+  const path = '/api/matches/' + id;
+  const rows = [{ name: 'Zoe', points: 10 }, { name: 'Ali', points: 3 }, { name: 'Dev', points: 0 }];
+  const buckets = ['11+', '6-10', '0-5'];
+  for (const [i, { name }] of rows.entries()) {
+    const token = await signup(name);
+    await request(server).post(path + '/predictions').set('Authorization', token)
+      .send({ innings: 1, over: 1, bucket: buckets[i] }).expect(201);
+  }
+
+  const client = await connect();
+  await tick(id);
+  await client.wait(1);
+  for (let i = 2; i <= 6; i++) await tick(id);
+  const predictions = async () => (await pool.query(`
+    SELECT bucket, status, actual_runs, points, scored_at FROM predictions
+    WHERE match_id=$1 ORDER BY points DESC`, [id])).rows;
+  expect((await predictions()).map(p => p.status)).toEqual(['locked', 'locked', 'locked']);
+  const { ball } = await tick(id);
+  await client.wait(9);
+  expect(client.seqs()).toEqual(range(7));
+  expect(client.received.slice(7)).toEqual([
+    { type: 'over_scored', cycle: 55, innings: 1, over_no: 1, runs: 14, bucket: '11+' },
+    { type: 'leaderboard', cycle: 55, rows },
+  ]);
+  const scored = await predictions();
+  expect(scored).toEqual(rows.map(({ points }, i) => ({
+    bucket: buckets[i], status: 'scored', actual_runs: 14, points, scored_at: expect.any(Date),
+  })));
+  await transaction(db => scoreOver(db, ball, false));
+  expect(await predictions()).toEqual(scored);
+  await request(server).get(path + '/leaderboard').expect(200, { leaderboard: rows });
+});
+
+it('rejects whole-word abuse and only stores and broadcasts the harmless message', async () => {
+  const token = await signup('Fan');
+  const client = await connect();
+  await tick(id);
+  await client.wait(1);
+  const chat = text => request(server).post('/api/matches/' + id + '/chat')
+    .set('Authorization', token).send({ text });
+  for (const text of ['You ASS!', 'ChUtIyA!', 'मादरचोद।', 'behen chod']) await chat(text).expect(422);
+  const text = 'Classy shot, fantastic pass!';
+  const { body: { message } } = await chat(text).expect(201);
+  await client.wait(2);
+  expect(client.received.slice(1)).toEqual([
+    { type: 'chat', id: Number(message.id), user: 'Fan', text, created_at: message.created_at },
+  ]);
+  const { rows } = await pool.query('SELECT text FROM chat_messages WHERE match_id=$1', [id]);
+  expect(rows).toEqual([{ text }]);
+});
 
 it('fans out the exact ball to two live clients within one second', async () => {
   const clients = await Promise.all([connect(), connect()]);
@@ -99,10 +161,13 @@ it('buffers commits on both sides of the replay snapshot and deduplicates overla
   expect(client.seqs()).toEqual([1, 2, 3, 4]);
 });
 
-it('never publishes a delivery when COMMIT fails', async () => {
+it('rolls back scoring and publishes no ball or scoring events when COMMIT fails', async () => {
+  const token = await signup('Fan');
+  await request(server).post('/api/matches/' + id + '/predictions').set('Authorization', token)
+    .send({ innings: 1, over: 1, bucket: '6-10' }).expect(201);
   const client = await connect();
-  await tick(id);
-  await client.wait(1);
+  for (let i = 0; i < 5; i++) await tick(id);
+  await client.wait(5);
   const connection = await pool.connect();
   const query = connection.query.bind(connection);
   vi.spyOn(pool, 'connect').mockResolvedValueOnce(connection);
@@ -112,15 +177,12 @@ it('never publishes a delivery when COMMIT fails', async () => {
   });
   await expect(tick(id)).rejects.toThrow('commit failed');
   vi.restoreAllMocks();
-  const over = messages.overScored(1, 1, 1, 14, '11+');
-  const rows = [{ name: 'Fan', points: 10 }];
-  broadcast(id, over);
-  broadcast(id, messages.leaderboard(1, rows));
-  await client.wait(3);
-  expect(client.received.slice(1)).toEqual([
-    { type: 'over_scored', cycle: 1, innings: 1, over_no: 1, runs: 14, bucket: '11+' },
-    { type: 'leaderboard', cycle: 1, rows },
-  ]);
+  const { rows } = await pool.query('SELECT status, points FROM predictions WHERE match_id=$1', [id]);
+  expect(rows).toEqual([{ status: 'locked', points: null }]);
+  const marker = messages.commentary(5, 'Still five balls', 'template');
+  broadcast(id, marker);
+  await client.wait(6);
+  expect(client.received.slice(5)).toEqual([marker]);
 });
 
 it('reports a hole in stored history before sending any later ball', async () => {
@@ -142,29 +204,33 @@ it('keeps the simulator loop and concurrent admin requests in database order', a
     await client.wait(1);
     await Promise.all(range(12).map(() => api.post('/api/matches/' + id + '/simulate')
       .set('Authorization', 'Bearer ' + body.token).expect(200)));
-    await client.wait(14);
+    await vi.waitFor(() => expect(client.seqs().length).toBeGreaterThanOrEqual(14));
   } finally {
     await stop();
   }
   const { rows } = await pool.query('SELECT seq FROM balls WHERE match_id=$1 ORDER BY seq', [id]);
-  await client.wait(rows.length);
+  await vi.waitFor(() => expect(client.seqs()).toHaveLength(rows.length));
   expect(client.seqs()).toEqual(range(rows.length));
 });
 
-it('holds a later commit and its match_end until the preceding ball is delivered', async () => {
+it('holds a later commit and all its events until the preceding ball is delivered', async () => {
   const client = await connect();
   await tick(id);
   await client.wait(1);
   const first = client.received[0];
   broadcast(id, { ...first, seq: 3 });
+  const over = messages.overScored(1, 1, 1, 14, '11+');
+  const board = messages.leaderboard(1, []);
   const end = messages.matchEnd(1, { winner: null, result: 'tie' });
+  broadcast(id, over, 3);
+  broadcast(id, board, 3);
   broadcast(id, end, 3);
   broadcast(id, { ...first, seq: 2 });
   broadcast(id, { ...first, seq: 3 });
   broadcast(id, messages.commentary(3, 'Tie', 'template'));
-  await client.wait(5);
+  await client.wait(7);
   expect(client.seqs()).toEqual([1, 2, 3]);
-  expect(client.received.slice(3)).toEqual([end,
+  expect(client.received.slice(3)).toEqual([over, board, end,
     { type: 'commentary', seq: 3, text: 'Tie', source: 'template' }]);
 });
 
@@ -177,9 +243,11 @@ it('sends match_end after the final ball and replays the historical chase scoreb
   await pool.query('UPDATE matches SET legal_balls=119,over_no=20,ball_in_over=5 WHERE id=$1', [id]);
   let final;
   do { final = await tick(id); } while (!final.result);
-  await client.wait(final.ball.seq + 1);
+  await client.wait(final.ball.seq + 3);
+  expect(client.received.at(-4).scoreboard).toEqual(final.scoreboard);
+  expect(client.received.at(-3)).toMatchObject({ type: 'over_scored', innings: 2, over_no: 20 });
+  expect(client.received.at(-2)).toEqual({ type: 'leaderboard', cycle: 1, rows: [] });
   expect(client.received.at(-1)).toEqual({ type: 'match_end', cycle: 1, ...final.result });
-  expect(client.received.at(-2).scoreboard).toEqual(final.scoreboard);
   await pool.query("UPDATE matches SET updated_at=now()-interval '21 seconds' WHERE id=$1", [id]);
   await tick(id);
   const history = await connect();
