@@ -1,0 +1,353 @@
+# Krikbuzz Live: Roadmap v2
+
+Round 2 · Full Stack Developer · Solo
+Deadline: Sat 26 Dec 2026 (we target this date only). Submit with buffer, not at 11:59 PM.
+Live link must work in an incognito window and stay up until 31 Jan 2027.
+
+Changes from v1: deadline moved to 26 Dec, hosting set to always-on, full match-cycle data model, transactional simulator, AI fallback and quota guard, rewritten Ask design, security and CI added, status-code contract, leaderboard and prediction messages, and a stricter schedule. Workflow (Claude Code and Codex split) and bonus scoring are unchanged and still open for your confirmation.
+
+---
+
+## 1. What we are building
+
+A real-time cricket match centre with AI.
+
+- Web client (mobile-first): live scoreboard, ball-by-ball feed, predictions, leaderboard, fan chat, "Ask the match" box.
+- API: auth, matches, balls, predictions, leaderboard, chat, ask, simulate.
+- WebSocket hub that fans every ball out to every connected fan within 1 second, with replay on reconnect.
+- Ball simulator that runs an always-live demo match (id `demo`), one ball every 3 seconds, in two-innings T20 cycles that never stop.
+- Persistent storage: users, players, matches, balls, predictions, chat.
+- LLM used for phrasing only: commentary (with a deterministic fallback) and Ask answers (computed in code).
+
+---
+
+## 2. Tools
+
+| Purpose | Tool | Notes |
+|---|---|---|
+| Build, backend | Codex (terminal) | Scaffold, DB, simulator, auth, WebSocket, AI backend, backend tests |
+| Build, frontend | Claude Code (terminal) | Frontend, mobile UX, accessibility, README, ARCHITECTURE.md, walkthrough prep |
+| Prompt drafting | Browser Claude | Writes and revises prompts only |
+| Review gates | Meta AI Muse | Reviews each gate as tester, fan, new user, admin, abusive user, interviewer and company reviewer |
+| Version control | Git and GitHub (public repo) | `.gitignore` committed first; commit and push daily; no secrets in history |
+| Runtime | Node.js LTS installed on the laptop | Check with `node -v`. Use 22 LTS if installed, otherwise 20 |
+| Database | PostgreSQL 16 | Local in Docker; production on Railway |
+| Local DB | Docker Desktop | One-liner in section 12 |
+| Backend libs | express, ws, pg, bcryptjs, jsonwebtoken, zod, helmet, cors, express-rate-limit | |
+| Frontend | React + Vite, plain CSS | Mobile-first |
+| Tests | Vitest + supertest (backend), Vitest + Testing Library (frontend) | |
+| Load test | Node script with `ws`, 50 clients | `scripts/loadtest.js`, no extra install |
+| Security | Helmet, CORS allowlist, JSON body limit, JWT expiry, gitleaks for secret-history scan | |
+| CI | GitHub Actions: install, lint, test on every push | |
+| LLM | Groq or Gemini free tier, behind one wrapper (`server/ai.js`) | Provider chosen by env var; deterministic fallback always present |
+| Hosting | Railway: always-on web service plus Railway PostgreSQL | Backup: Render paid tier. Never Render free for the final link |
+| Live check | Incognito window and curl | Run before submit |
+
+Language decision: **JavaScript (ESM)**. Request and response shapes are defined once in `server/schemas.js` with zod, and the frontend uses the same field names. This avoids a TypeScript migration midway. Do not switch languages after Phase 1.
+
+---
+
+## 3. Architecture
+
+### 3.1 Component view
+
+```
+          Browser (mobile-first React app, served by the same service)
+            │  HTTPS: REST JSON, Bearer token
+            │  WebSocket: /ws?matchId=<id>&since=<seq>
+            ▼
+┌──────────────────────────────────────────────────────────────────┐
+│ Node service (Express + ws), one process                         │
+│                                                                  │
+│  Middleware: helmet · cors allowlist · json 10kb · auth (JWT)    │
+│              zod validation · express-rate-limit                 │
+│                                                                  │
+│  routes/ ──► services/ ──► db (pg, transactions)                 │
+│   auth       predictions    ▲                                    │
+│   matches    chat           │                                    │
+│   balls      ask            │                                    │
+│   simulate   leaderboard    │                                    │
+│                             │                                    │
+│  simulator ── one tx per ball: lock match row, insert ball,      │
+│     │          update match state, commit                        │
+│     ├──► hub.broadcast(ball)           (after commit)            │
+│     └──► commentary queue ──► ai.js worker                       │
+│                                 ├─ LLM (timeout 2s, concurrency 2)│
+│                                 ├─ quota guard (daily counter)   │
+│                                 └─ fallback template on any miss │
+│                                                                  │
+│  hub.js: per-match rooms, subscribe-buffer-replay-dedupe,        │
+│          heartbeat ping 15s, dead-socket cleanup                 │
+│                                                                  │
+│  Ask: intent matcher ──► SQL queries ──► computed facts          │
+│        ──► LLM phrasing (optional) ──► number/name check         │
+│        ──► template answer or refusal                            │
+└──────────────────────────────────────────────────────────────────┘
+                          │
+                          ▼
+                   PostgreSQL (Railway)
+```
+
+### 3.2 Event flow
+
+1. **Simulator tick (every 3 s).** In one transaction: lock the `matches` row (`SELECT ... FOR UPDATE`), compute the next delivery from match state, insert the `balls` row with `seq = next_seq`, update the match state (score snapshot, over, wickets, target, `next_seq + 1`), commit. Only after commit, call `hub.broadcast`, which sends the ball and the new scoreboard. Only after commit, queue commentary.
+2. **Restart recovery.** On boot, load each `matches` row (cycle, innings, over, wickets, target, `next_seq`, current batter and bowler) and resume. `seq` never resets.
+3. **Commentary (async).** Each ball goes into a bounded in-memory queue (max 200). The worker calls the LLM with a 2 s timeout and concurrency 2. If the call fails, times out, is over quota, or the queue is full, it uses the deterministic template built from ball data. Either way it writes `commentary` and `commentary_source` (`llm` or `template`) to the ball row and broadcasts `{"type":"commentary"}`. The live feed never waits on it.
+4. **Reconnect.** Client connects with `since=<last seq>`. Server validates params, subscribes to the room and buffers live messages, replays `balls WHERE seq > since ORDER BY seq LIMIT 1000`, then flushes the buffer skipping any `seq` already sent. If more than 1000 are missing, the server sends `{"type":"replay_truncated","next_since":N}` and the client calls the REST balls endpoint to page through the rest.
+5. **Over completes.** Inside the same transaction as the last legal ball of the over: mark predictions for that over `scored` (only rows still `locked`, so it is idempotent), set points from the bucket, then broadcast `over_scored` and `leaderboard` after commit.
+6. **Prediction request.** One transaction: lock the match row, check the target over has not started and the cycle matches, insert with status `open`. The unique key `(match_id, cycle, user_id, innings, over_no)` is the final guard against double predictions.
+7. **Chat.** Auth (fan or admin), then rate limit (5 messages per 10 s per user per match), then moderation. Abuse returns 422. Success inserts and broadcasts `chat`.
+8. **Ask.** Intent matcher maps the question to a supported intent. Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. Unsupported questions get a refusal.
+9. **Heartbeat.** Server pings every 15 s and terminates sockets with no pong by the next interval. Dead sockets are removed from the room on close.
+
+### 3.3 Repo layout
+
+```
+krikbuzz-live/
+├── .gitignore              # first commit: node_modules, .env, dist, *.log
+├── .env.example
+├── .github/workflows/ci.yml
+├── server/
+│   ├── index.js            # HTTP + WS + simulator start
+│   ├── app.js              # express app (exported for tests)
+│   ├── db.js               # pg pool, migration runner
+│   ├── schemas.js          # zod schemas = the contract
+│   ├── migrations/001_init.sql
+│   ├── seed/players.js     # fictional demo players for both teams
+│   ├── auth.js             # signup, login, JWT, role middleware
+│   ├── routes/
+│   │   ├── matches.js      # matches, balls, simulate
+│   │   ├── predictions.js  # predictions, leaderboard
+│   │   ├── chat.js
+│   │   └── ask.js
+│   ├── sim.js              # simulator + match state
+│   ├── score.js            # PURE: legal balls, overs, run rate, buckets, points
+│   ├── hub.js              # WebSocket rooms, replay, heartbeat
+│   ├── ai.js               # LLM wrapper, commentary worker, quota guard
+│   ├── ask.js              # intents, SQL, computed answers, checks
+│   ├── moderation.js       # LLM classify, blocklist fallback
+│   └── ratelimit.js
+├── client/                 # React + Vite
+├── tests/                  # contract, unit, ws, ask grounding
+├── scripts/loadtest.js
+├── README.md
+└── ARCHITECTURE.md
+```
+
+`score.js` has no DB or network calls, so scoring and over logic can be unit tested directly.
+
+---
+
+## 4. Data model
+
+```sql
+users         (id uuid pk, email text unique, name text, password_hash text,
+               role text check (role in ('fan','admin')), created_at timestamptz)
+
+teams         (id text pk, name text)                      -- two teams, seeded
+players       (id text pk, team_id text fk, name text, role text)  -- fictional names, seeded
+
+matches       (id text pk,                                  -- 'demo' seeded
+               status text check (status in ('live','intermission')),
+               cycle int not null,                          -- +1 each new simulated match
+               batting_team_id text fk, bowling_team_id text fk,
+               innings int check (innings in (1,2)),
+               over_no int, ball_in_over int,               -- legal balls in current over (0-5)
+               runs int, wickets int, legal_balls int,
+               target int null,                             -- innings 2 only
+               striker_id text fk, bowler_id text fk,
+               next_seq bigint not null,                    -- never resets
+               updated_at timestamptz)
+
+balls         (id bigserial pk, match_id text fk, cycle int, seq bigint,
+               innings int, over_no int, ball_in_over int,
+               batter_id text fk, bowler_id text fk, batting_team_id text fk,
+               batter_runs int, extra_type text null,       -- null|wide|noball|bye|legbye
+               extra_runs int, is_wicket bool, legal bool,
+               score_after int, wickets_after int, overs_after text,
+               commentary text null, commentary_source text null, -- llm|template
+               created_at timestamptz,
+               unique (match_id, seq))
+
+predictions   (id bigserial pk, match_id text fk, cycle int, user_id uuid fk,
+               innings int, over_no int, bucket text check (bucket in ('0-5','6-10','11+')),
+               status text check (status in ('open','locked','scored')),
+               actual_runs int null, points int null, scored_at timestamptz null,
+               created_at timestamptz,
+               unique (match_id, cycle, user_id, innings, over_no))
+
+chat_messages (id bigserial pk, match_id text fk, user_id uuid fk, text text, created_at timestamptz)
+
+ai_usage      (day date pk, llm_calls int)                 -- daily quota guard
+```
+
+Indexes:
+- `balls (match_id, seq)`
+- `balls (match_id, cycle, innings, over_no)`
+- `predictions (match_id, cycle, over_no)`
+- `predictions (match_id, cycle, user_id)` for leaderboard
+- `chat_messages (match_id, created_at)`
+
+---
+
+## 5. Rules
+
+- **Legal ball:** not a wide and not a no-ball. Only legal balls count toward overs.
+- **Over:** 6 legal balls. `over_no` starts at 1.
+- **Runs per ball:** `batter_runs + extra_runs`.
+- **Scoreboard:** runs, wickets, overs as `overs.balls` (e.g. `12.4`), run rate `runs * 6 / legal_balls`.
+- **Innings 1 end:** 10 wickets, or 20 overs complete.
+- **Innings 2 end:** target reached, 10 wickets, or 20 overs complete. Required run rate is `(target - runs) * 6 / balls_left`.
+- **Match end:** after innings 2, status becomes `intermission` for 20 s (broadcast `match_end` with the winner), then a new cycle starts with `cycle + 1`, a new pair of teams, and `innings = 1`. `seq` keeps counting.
+- **Prediction target:** the first over of the current innings that has no legal ball yet. Its status is `open` until its first ball is inserted, then `locked`.
+- **Buckets:** `0-5`, `6-10`, `11+` (runs scored in that over, including extras).
+- **Points:** exact bucket 10. Neighbouring bucket 3. Otherwise 0.
+- **Adjacency:** `0-5` ↔ `6-10` ↔ `11+`.
+- **Leaderboard:** sum of `points` per user for the current cycle of the match, with ties ordered by name.
+- **Simulator delivery mix:** weighted runs (0 to 6), occasional wide or no-ball (not legal), wicket roughly 5% of balls. Deterministic seed per cycle so a restart resumes exactly.
+- **Demo players:** fictional names only. Do not use real player names or real-team data.
+
+---
+
+## 6. API contract
+
+Every route uses `zod` validation. Bad input returns 400 with `{"error":"..."}`.
+
+| Method | Path | Auth | Input | Success | Errors |
+|---|---|---|---|---|---|
+| GET | `/api/health` | none | | 200 `{"status":"ok"}` | |
+| POST | `/api/auth/signup` | none | `{email,password,name}` | 201 `{"token","user"}` | 400 invalid, 409 email taken |
+| POST | `/api/auth/login` | none | `{email,password}` | 200 `{"token","user"}` | 400 invalid, 401 bad credentials |
+| GET | `/api/matches` | none | | 200 `{"matches":[...]}` | |
+| GET | `/api/matches/:id/balls` | none | `?since=<seq>` (default 0), `limit` (max 500) | 200 `{"balls":[...],"next_since":N}` | 404 unknown match |
+| WS | `/ws?matchId=<id>&since=<seq>` | none | | JSON messages (section 6.1) | closes 1008 on bad params |
+| POST | `/api/matches/:id/predictions` | fan or admin | `{innings,over,bucket}` | 201 `{"prediction":{...}}` | 400 invalid, 401, 404, 409 locked or duplicate |
+| GET | `/api/matches/:id/leaderboard` | none | | 200 `{"leaderboard":[{"name","points"}]}` | 404 |
+| POST | `/api/matches/:id/chat` | fan or admin | `{text}` | 201 `{"message":{...}}` | 400, 401, 404, 422 abuse, 429 rate limit |
+| POST | `/api/matches/:id/ask` | none (IP rate limited) | `{question}` | 200 `{"answer":"...","grounded":true}` | 400, 404, 429 |
+| POST | `/api/matches/:id/simulate` | admin only | | 200 `{"status":"generated","ball":{...}}` | 401, 403 non-admin, 404 |
+
+`simulate` behaviour: generates one delivery immediately through the same transaction as the background simulator, broadcasts it, and returns it. The background simulator keeps running. Documented in README and ARCHITECTURE.md.
+
+Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the match data.","grounded":false}`.
+
+### 6.1 WebSocket messages (server to client)
+
+```json
+{"type":"ball","seq":101,"cycle":2,"innings":1,"over_no":17,"ball_in_over":3,"batter":"...","bowler":"...","batter_runs":4,"extra_type":null,"extra_runs":0,"is_wicket":false,"legal":true,"scoreboard":{"runs":131,"wickets":2,"overs":"16.3","run_rate":8.02,"target":null,"required_rate":null}}
+{"type":"commentary","seq":101,"text":"...","source":"llm"}
+{"type":"over_scored","cycle":2,"innings":1,"over_no":17,"runs":14,"bucket":"11+"}
+{"type":"leaderboard","cycle":2,"rows":[{"name":"...","points":30}]}
+{"type":"chat","id":55,"user":"name","text":"...","created_at":"..."}
+{"type":"match_end","cycle":2,"winner":"...","result":"..."}
+{"type":"replay_truncated","next_since":1500}
+{"type":"error","code":"..."}
+```
+
+### 6.2 Status and limit tests (must exist in the suite)
+
+- 401 with no token on predictions, chat, simulate
+- 403 on simulate for a fan token
+- 409 on a second prediction for the same over
+- 409 on a prediction after the over has started
+- 422 on abusive chat, 429 on the 6th message within 10 s
+- 429 on Ask above the IP limit
+- 400 on bad bucket, bad email, short password
+- WS close 1008 on unknown `matchId` and non-integer `since`
+
+---
+
+## 7. Requirements mapped to build
+
+| Req | Requirement | Where | Points |
+|---|---|---|---|
+| M1 | Auth and roles (fan and admin on server, simulate admin only) | `auth.js` | Auth 10 |
+| M2 | Live feed, seq, legal balls, scoreboard, run rate, restart-safe | `sim.js`, `score.js` | Live feed 12 |
+| M3 | WS fan-out within 1 s, reconnect replay in order, no duplicates | `hub.js` | Realtime 20 |
+| M4 | Predictions, lock, idempotent scoring, live leaderboard | `predictions.js`, `score.js` | Predictions 15 |
+| M5 | Chat, rate limit 5 per 10 s, moderation 422 | `chat.js`, `ratelimit.js`, `moderation.js` | Fan chat 10 |
+| M6 | Commentary off live path with fallback; grounded Ask with refusal | `ai.js`, `ask.js` | AI 18 |
+| M7 | Responsive UI, loading, empty, error states, keyboard and screen reader | `client/` | |
+| Eng | Contract tests, unit tests, CI, docs, commits, UX | `tests/`, README | Engineering 15 |
+| Bonus | Any working bonus | | +30 |
+| Out of core | G1 Redis pub/sub and G2 innings summary | only after every mandatory gate is green | |
+
+---
+
+## 8. Security and quality baseline
+
+- Helmet on; CORS allowlist for our origin and local dev only.
+- JSON body limit 10 kb.
+- JWT expiry 12 h. Secret from env, never committed.
+- Passwords: minimum 8 characters with at least one letter and one digit. bcrypt cost 10.
+- Rate limits: login 10 per minute per IP, Ask 10 per minute per IP, chat 5 per 10 s per user.
+- `.gitignore` before the first commit. `.env.example` committed with dummy values.
+- Secret-history check (gitleaks) before submit.
+- CI runs install, lint, and tests on every push.
+- Accessibility: labelled inputs, focus states, `aria-live` on the feed and chat, contrast checked, keyboard path through predictions and chat.
+
+---
+
+## 9. Roadmap (26 Dec deadline)
+
+| Phase | Dates | Work | Done when |
+|---|---|---|---|
+| 0. Setup | Tue 22 | Repo with `.gitignore` and first commit, folders, `.env.example`, Postgres in Docker, blank app on Railway | Live URL returns `{"status":"ok"}` |
+| 1. Data and simulator | Tue 22 to Wed 23 | Migrations and seed, transactional simulator, restart recovery, `score.js` unit tests | Balls appear every 3 s, survive a restart, seq continues |
+| 2. Auth and contract | Wed 23 | Signup, login, roles, all REST routes, status-code tests | Contract suite green |
+| 3. Realtime | Thu 24 | Hub rooms, replay, buffered dedupe, heartbeat, dead-socket cleanup, `replay_truncated` | Two tabs in sync; a tab closed for 30 s catches up in order |
+| 4. Predictions, leaderboard, chat | Thu 24 to Fri 25 | Predictions lock and scoring, idempotent over scoring, leaderboard message, chat with rate limit and moderation | Race test passes; 6th message in 10 s gets 429 |
+| 5. AI | Fri 25 | Commentary queue and fallback, quota guard, Ask intents and SQL, grounding check, refusal | Top-scorer answer matches DB; off-topic question refused |
+| 6. Frontend | Thu 24 to Sat 26 (parallel, Claude Code) | Scoreboard, feed, predictions, leaderboard, chat, Ask; states; accessibility | Full flow on a phone viewport in a fresh browser |
+| 7. Hardening and docs | Fri 25 to Sat 26 morning | Load test (50 clients), CI green, gitleaks, README (setup, test logins, status, AI usage log), ARCHITECTURE.md, Railway and Render backup check | Load test passes on the live URL; CI green |
+| 8. Freeze and submit | Fri 25 midnight IST freeze; submit Sat 26 by early afternoon | Incognito check, uptime check, form filled, submit with buffer | Submitted before 26 Dec evening |
+
+- **Feature freeze:** Fri 25 Dec, midnight IST. Saturday is for hardening, docs and the walkthrough only.
+- **Bonus and G1/G2:** only if every mandatory gate is green by Friday night.
+- **Daily:** commit and push, deploy to Railway, and run the test suite before stopping.
+
+---
+
+## 10. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Railway or Render sleeping or limits | Always-on Railway as primary; Render paid as backup; check the live link before each gate |
+| LLM quota or downtime | Deterministic commentary fallback; quota guard; Ask refuses rather than guesses |
+| Reconnect gaps or duplicates | Subscribe, buffer, replay, dedupe; test that forces a disconnect |
+| Prediction race (two requests at lock) | Lock check inside a transaction plus the unique constraint; race test |
+| Secrets in history | `.gitignore` first; gitleaks before submit |
+| Repo created too early or reused code | Repo created 22 Dec, after the 21 Dec rule; check the rules on code reuse |
+| Scope creep | Bonus and G1/G2 only after the core is green |
+| Deadline confusion | 26 Dec is the only target; 27 Dec on the dashboard is ignored |
+
+---
+
+## 11. Walkthrough prep
+
+1. **Reconnecting fan gets missed balls.** The client sends its last `seq`. The server subscribes to the live room, buffers, replays rows with `seq > since` in order, flushes the buffer and skips already-sent `seq` values.
+2. **Stopping the AI inventing stats.** Every fact comes from a SQL query computed in code. The LLM is only allowed to rephrase those facts, and every number or name in its text must match them. Otherwise we use the template or refuse.
+3. **What breaks first at 100,000 fans.** One process holding every socket, and write load on `balls`. Answer: Redis pub/sub across instances (G1), per-instance connection caps, batched replay, indexes on `(match_id, seq)`.
+
+---
+
+## 12. Setup commands (run by us)
+
+```bash
+node -v                                   # Node LTS installed on the laptop
+docker run -d --name kb-pg -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=krikbuzz -p 5432:5432 postgres:16
+
+mkdir krikbuzz-live && cd krikbuzz-live
+git init -b main
+printf "node_modules/\n.env\ndist/\n*.log\n" > .gitignore
+git add .gitignore && git commit -m "chore: gitignore"
+gh repo create krikbuzz-live --public --source=. --remote=origin --push
+```
+
+---
+
+## 13. Open decisions (only these remain)
+
+1. LLM provider: Groq or Gemini. The wrapper is the same either way.
+2. Repo name and account: the proposed name is `krikbuzz-live` under your personal GitHub account.
+3. Workflow split and bonus scoring: unchanged from v1, pending your confirmation.
