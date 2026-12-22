@@ -1,31 +1,12 @@
-import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 import { migrate, pool } from '../server/db.js';
 import { seed } from '../server/seed/players.js';
-
-// Exercise a fresh install without touching the local demo's progress.
-const schema = 'db_test_' + randomUUID().replaceAll('-', '');
-
-beforeAll(async () => {
-  pool.options.options = `-c search_path=${schema}`;
-  await pool.query(`CREATE SCHEMA ${schema}`);
-  expect((await pool.query('SELECT current_schema()')).rows[0].current_schema).toBe(schema);
-  await migrate();
-  await seed();
-});
-
-afterAll(async () => {
-  try {
-    await pool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-  } finally {
-    await pool.end();
-  }
-});
+import './testSchema.js';
 
 it('creates the section 4 tables and indexes and applies the migration once', async () => {
   await migrate();
-  const migrations = await pool.query('SELECT name FROM schema_migrations');
-  expect(migrations.rows).toEqual([{ name: '001_init.sql' }]);
+  const migrations = await pool.query('SELECT name FROM schema_migrations ORDER BY name');
+  expect(migrations.rows).toEqual([{ name: '001_init.sql' }, { name: '002_non_striker.sql' }]);
   const tables = await pool.query('SELECT tablename FROM pg_tables WHERE schemaname = current_schema()');
   expect(tables.rows.map(row => row.tablename).sort()).toEqual([
     'ai_usage', 'balls', 'chat_messages', 'matches', 'players',
@@ -54,7 +35,7 @@ it('seeds both elevens and the live demo without changing them on repeat', async
     status: 'live', cycle: 1, innings: 1, over_no: 1, ball_in_over: 0,
     runs: 0, wickets: 0, legal_balls: 0, target: null, next_seq: '1',
     batting_team_id: 'tigers', bowling_team_id: 'lions',
-    striker_team: 'tigers', bowler_team: 'lions',
+    striker_team: 'tigers', non_striker_id: 'tigers-2', bowler_team: 'lions',
   }]);
   await seed();
   expect(await demo()).toEqual(initial);

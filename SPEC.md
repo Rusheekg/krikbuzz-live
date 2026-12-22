@@ -91,7 +91,7 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 ### 3.2 Event flow
 
 1. **Simulator tick (every 3 s).** In one transaction: lock the `matches` row (`SELECT ... FOR UPDATE`), compute the next delivery from match state, insert the `balls` row with `seq = next_seq`, update the match state (score snapshot, over, wickets, target, `next_seq + 1`), commit. Only after commit, call `hub.broadcast`, which sends the ball and the new scoreboard. Only after commit, queue commentary.
-2. **Restart recovery.** On boot, load each `matches` row (cycle, innings, over, wickets, target, `next_seq`, current batter and bowler) and resume. `seq` never resets.
+2. **Restart recovery.** On boot, load each `matches` row (cycle, innings, over, wickets, target, `next_seq`, striker, non-striker and bowler) and resume. `seq` never resets.
 3. **Commentary (async).** Each ball goes into a bounded in-memory queue (max 200). The worker calls the LLM with a 2 s timeout and concurrency 2. If the call fails, times out, is over quota, or the queue is full, it uses the deterministic template built from ball data. Either way it writes `commentary` and `commentary_source` (`llm` or `template`) to the ball row and broadcasts `{"type":"commentary"}`. The live feed never waits on it.
 4. **Reconnect.** Client connects with `since=<last seq>`. Server validates params, subscribes to the room and buffers live messages, replays `balls WHERE seq > since ORDER BY seq LIMIT 1000`, then flushes the buffer skipping any `seq` already sent. If more than 1000 are missing, the server sends `{"type":"replay_truncated","next_since":N}` and the client calls the REST balls endpoint to page through the rest.
 5. **Over completes.** Inside the same transaction as the last legal ball of the over: mark predictions for that over `scored` (only rows still `locked`, so it is idempotent), set points from the bucket, then broadcast `over_scored` and `leaderboard` after commit.
@@ -155,7 +155,7 @@ matches       (id text pk,                                  -- 'demo' seeded
                over_no int, ball_in_over int,               -- legal balls in current over (0-5)
                runs int, wickets int, legal_balls int,
                target int null,                             -- innings 2 only
-               striker_id text fk, bowler_id text fk,
+               striker_id text fk, non_striker_id text fk, bowler_id text fk,
                next_seq bigint not null,                    -- never resets
                updated_at timestamptz)
 
@@ -198,7 +198,7 @@ Indexes:
 - **Scoreboard:** runs, wickets, overs as `overs.balls` (e.g. `12.4`), run rate `runs * 6 / legal_balls`.
 - **Innings 1 end:** 10 wickets, or 20 overs complete.
 - **Innings 2 end:** target reached, 10 wickets, or 20 overs complete. Required run rate is `(target - runs) * 6 / balls_left`.
-- **Match end:** after innings 2, status becomes `intermission` for 20 s (broadcast `match_end` with the winner), then a new cycle starts with `cycle + 1`, a new pair of teams, and `innings = 1`. `seq` keeps counting.
+- **Match end:** after innings 2, status becomes `intermission` for 20 s (broadcast `match_end` with the winner), then a new cycle starts with `cycle + 1` and `innings = 1`. Only two teams exist. The team that chased in the previous cycle bats first in the new cycle. `seq` keeps counting.
 - **Prediction target:** the first over of the current innings that has no legal ball yet. Its status is `open` until its first ball is inserted, then `locked`.
 - **Buckets:** `0-5`, `6-10`, `11+` (runs scored in that over, including extras).
 - **Points:** exact bucket 10. Neighbouring bucket 3. Otherwise 0.

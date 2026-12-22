@@ -44,11 +44,11 @@ export async function seed() {
       INSERT INTO matches (
         id, status, cycle, batting_team_id, bowling_team_id, innings,
         over_no, ball_in_over, runs, wickets, legal_balls, target,
-        striker_id, bowler_id, next_seq, updated_at
+        striker_id, non_striker_id, bowler_id, next_seq, updated_at
       ) VALUES (
         'demo', 'live', 1, 'tigers', 'lions', 1,
         1, 0, 0, 0, 0, NULL,
-        'tigers-1', 'lions-8', 1, now()
+        'tigers-1', 'tigers-2', 'lions-8', 1, now()
       ) ON CONFLICT (id) DO NOTHING
     `);
   });
