@@ -230,3 +230,49 @@ it('validates Ask and limits public refusals to ten per IP', async () => {
   }
   await api.post(url).send(ask).expect(429);
 });
+
+it('adds a machine-readable code beside the error on 409 predictions', async () => {
+  await post('predictions', pick).expect(201);
+  await post('predictions', pick).expect(409, { error: 'Duplicate prediction', code: 'duplicate' });
+  await post('predictions', { ...pick, over: 5 }).expect(409, { error: 'Prediction locked', code: 'locked' });
+});
+
+it('reports the current target over and moves it once the over starts', async () => {
+  const url = path + '/prediction-target';
+  await api.get(url).expect(200, { target: { cycle: 1, innings: 1, over: 1 } });
+  await post('simulate', {}, admin).expect(200);
+  await api.get(url).expect(200, { target: { cycle: 1, innings: 1, over: 2 } });
+  await pool.query("UPDATE matches SET status='intermission' WHERE id=$1", [id]);
+  await api.get(url).expect(200, { target: null });
+  await api.get('/api/matches/unknown/prediction-target').expect(404);
+});
+
+it('lists only my predictions for the current cycle', async () => {
+  const url = path + '/predictions';
+  await api.get(url).expect(401);
+  await api.get('/api/matches/unknown/predictions').set('Authorization', fan).expect(404);
+  await api.get(url).set('Authorization', fan).expect(200, { predictions: [] });
+  await post('predictions', pick).expect(201);
+  await post('predictions', pick, admin).expect(201);
+  const { body } = await api.get(url).set('Authorization', fan).expect(200);
+  expect(body.predictions).toEqual([{
+    id: expect.any(String), cycle: 1, innings: 1, over_no: 1, bucket: '0-5', status: 'open',
+    actual_runs: null, points: null, scored_at: null, created_at: expect.any(String),
+  }]);
+  await pool.query('UPDATE matches SET cycle=2 WHERE id=$1', [id]);
+  await api.get(url).set('Authorization', fan).expect(200, { predictions: [] });
+});
+
+it('returns the last 50 chat messages oldest first with the sender name', async () => {
+  const url = path + '/chat';
+  await api.get(url).expect(200, { messages: [] });
+  await api.get('/api/matches/unknown/chat').expect(404);
+  await pool.query(`
+    INSERT INTO chat_messages (match_id, user_id, text, created_at)
+    SELECT $1, (SELECT id FROM users WHERE name='Demo Fan'), 'm' || n, now() FROM generate_series(1,55) n`, [id]);
+  const { body } = await api.get(url).expect(200);
+  expect(body.messages).toHaveLength(50);
+  expect(body.messages[0]).toEqual({ id: expect.any(Number), user: 'Demo Fan', text: 'm6', created_at: expect.any(String) });
+  expect(body.messages.at(-1).text).toBe('m55');
+  expect(body.messages.map(m => m.id)).toEqual([...body.messages.map(m => m.id)].sort((a, b) => a - b));
+});

@@ -260,7 +260,10 @@ Every route uses `zod` validation. Bad input returns 400 with `{"error":"..."}`.
 | GET | `/api/matches/:id/balls` | none | `?since=<seq>` (default 0), `limit` (max 500) | 200 `{"balls":[...],"next_since":N}` | 404 unknown match |
 | WS | `/ws?matchId=<id>&since=<seq>` | none | | JSON messages (section 6.1) | closes 1008 on bad params |
 | POST | `/api/matches/:id/predictions` | fan or admin | `{innings,over,bucket}` | 201 `{"prediction":{...}}` | 400 invalid, 401, 404, 409 locked or duplicate |
+| GET | `/api/matches/:id/predictions` | fan or admin | | 200 `{"predictions":[{"id","cycle","innings","over_no","bucket","status","actual_runs","points","scored_at","created_at"}]}` (my predictions, current cycle, by innings then over) | 401, 404 |
+| GET | `/api/matches/:id/prediction-target` | none | | 200 `{"target":{"cycle","innings","over"}}`, or `{"target":null}` during intermission or after over 20 has started | 404 |
 | GET | `/api/matches/:id/leaderboard` | none | | 200 `{"leaderboard":[{"name","points"}]}` | 404 |
+| GET | `/api/matches/:id/chat` | none | | 200 `{"messages":[{"id","user","text","created_at"}]}` (last 50, oldest first, same fields as the `chat` WebSocket message) | 404 |
 | POST | `/api/matches/:id/chat` | fan or admin | `{text}` | 201 `{"message":{...}}` | 400, 401, 404, 422 abuse, 429 rate limit |
 | POST | `/api/matches/:id/ask` | none (IP rate limited) | `{question}` | 200 `{"answer":"...","grounded":true}` | 400, 404, 429 |
 | POST | `/api/matches/:id/simulate` | admin only | | 200 `{"status":"generated","ball":{...}}` | 401, 403 non-admin, 404, 409 intermission |
@@ -268,6 +271,8 @@ Every route uses `zod` validation. Bad input returns 400 with `{"error":"..."}`.
 Signup always creates a `fan` and ignores any supplied role. The seed creates one admin and one fan test account from `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, `SEED_FAN_EMAIL` and `SEED_FAN_PASSWORD`. Keep real credentials in the environment.
 
 During intermission, simulate returns 409 `{"error":"intermission"}`.
+
+The two prediction 409s carry a machine-readable `code` beside `error`: `{"error":"Prediction locked","code":"locked"}` and `{"error":"Duplicate prediction","code":"duplicate"}`. The `error` text is unchanged.
 
 `simulate` behaviour: generates one delivery immediately through the same transaction as the background simulator, broadcasts it, and returns it. The background simulator keeps running. Documented in README and ARCHITECTURE.md.
 
@@ -328,7 +333,8 @@ Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the ma
 - `.gitignore` before the first commit. `.env.example` committed with dummy values.
 - Secret-history check (gitleaks) before submit.
 - CI runs install, lint, and tests on every push.
-- Accessibility: labelled inputs, focus states, `aria-live` on the feed and chat, contrast checked, keyboard path through predictions and chat.
+- Accessibility: labelled inputs, focus states, contrast checked, keyboard path through predictions and chat. The full ball feed is not a live region. A separate polite region announces only wickets, fours, sixes, over ends and match results, and never replayed history. Connection status changes and chat (`role="log"`) are polite live regions.
+- Client auth: the token and user are stored in `localStorage` (key `krikbuzz.auth`) so login survives a refresh, are never logged, and are removed on logout. A 401 on a call that sent a token clears them and opens the log in form without leaving or resetting the live match view.
 
 ---
 

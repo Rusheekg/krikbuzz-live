@@ -1,7 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { fetchMatches } from './api.js';
 import Scoreboard from './Scoreboard.jsx';
 import Feed from './Feed.jsx';
+import Announcer from './Announcer.jsx';
+import Predictions from './Predictions.jsx';
+import Leaderboard from './Leaderboard.jsx';
+import Chat from './Chat.jsx';
+import Ask from './Ask.jsx';
+import { createBus } from './bus.js';
 import { useMatchStream } from './useMatchStream.js';
 
 export default function MatchScreen({ matchId }) {
@@ -38,13 +44,26 @@ export default function MatchScreen({ matchId }) {
   );
 }
 
+const STATUS_TEXT = {
+  connecting: 'Connecting…',
+  live: 'Live: updates arrive as they happen.',
+  reconnecting: 'Connection lost. Reconnecting…',
+};
+
 function LiveMatch({ match }) {
-  const { feed, status, retry } = useMatchStream(match);
+  const bus = useMemo(createBus, []);
+  const { feed, status, retry, resyncs } = useMatchStream(match, (message, info) => bus.emit(message, info));
   return (
     <>
       <h1>{match.batting_team} vs {match.bowling_team}</h1>
       <Scoreboard feed={feed} match={match} />
+      <p className={`conn ${status}`} role="status" aria-live="polite">{STATUS_TEXT[status]}</p>
+      <Announcer bus={bus} match={match} />
+      <Predictions matchId={match.id} bus={bus} resyncs={resyncs} />
       <Feed feed={feed} status={status} onRetry={retry} match={match} />
+      <Leaderboard matchId={match.id} bus={bus} resyncs={resyncs} />
+      <Chat matchId={match.id} bus={bus} resyncs={resyncs} />
+      <Ask matchId={match.id} />
     </>
   );
 }

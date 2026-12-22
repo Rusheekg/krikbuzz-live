@@ -10,6 +10,16 @@ export function chatRoutes(router, moderate = isAbusive) {
     windowMs: 10_000, limit: 5,
     keyGenerator: req => `${req.user.id}:${req.params.id}`,
   });
+  router.get('/:id/chat', validate(), knownMatch, handle(async (req, res) => {
+    const { rows } = await pool.query(`
+      SELECT * FROM (
+        SELECT c.id, u.name AS user, c.text, c.created_at
+        FROM chat_messages c JOIN users u ON u.id=c.user_id
+        WHERE c.match_id=$1 ORDER BY c.id DESC LIMIT 50) recent
+      ORDER BY id`, [req.params.id]);
+    res.json({ messages: rows.map(m => ({ ...m, id: Number(m.id) })) });
+  }));
+
   router.post('/:id/chat', requireAuth, validate(chat), knownMatch, throttle, handle(async (req, res) => {
     const { text } = req.body;
     if (await moderate(text)) return res.status(422).json({ error: 'Abusive message' });

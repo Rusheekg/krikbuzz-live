@@ -29,6 +29,7 @@ export function toFeedBall(b) {
     ball_in_over: b.ball_in_over, batter: b.batter, bowler: b.bowler,
     batter_runs: b.batter_runs, extra_type: b.extra_type, extra_runs: b.extra_runs,
     is_wicket: b.is_wicket, legal: b.legal,
+    commentary: b.commentary ? { text: b.commentary, source: b.commentary_source ?? null } : null,
   };
 }
 
@@ -47,19 +48,51 @@ export function ballOutcome(b) {
   return { text: `${b.batter_runs} run${b.batter_runs === 1 ? '' : 's'}`, tone: 'run' };
 }
 
-export const emptyFeed = { balls: [], lastSeq: 0, cycle: null, scoreboard: null, scoreSeq: 0, scoreMeta: null, ended: null };
+export const emptyFeed = {
+  balls: [], lastSeq: 0, cycle: null, scoreboard: null, scoreSeq: 0, scoreMeta: null, ended: null, pending: {},
+};
 
+function withScore(state, ball, scoreboard) {
+  if (!scoreboard || ball.seq <= state.scoreSeq) return state;
+  return { ...state, scoreboard, scoreSeq: ball.seq, scoreMeta: { cycle: ball.cycle, innings: ball.innings } };
+}
+
+// Balls and commentary are unique by seq. A ball we already hold only gains its
+// commentary; a new ball is appended once. Commentary that beats its ball waits in `pending`.
 function withBall(state, ball, scoreboard) {
+  const at = state.balls.findIndex(b => b.seq === ball.seq);
+  if (at >= 0) {
+    const held = state.balls[at];
+    if (!ball.commentary || held.commentary) return withScore(state, ball, scoreboard);
+    const balls = state.balls.slice();
+    balls[at] = { ...held, commentary: ball.commentary };
+    return withScore({ ...state, balls }, ball, scoreboard);
+  }
   if (ball.seq <= state.lastSeq) return state; // replay and live overlap
   const fresh = state.cycle != null && ball.cycle > state.cycle;
-  const balls = [...(fresh ? [] : state.balls), ball].slice(-FEED_LIMIT);
-  const next = { ...state, balls, lastSeq: ball.seq, cycle: ball.cycle, ended: fresh ? null : state.ended };
-  if (scoreboard && ball.seq > state.scoreSeq) {
-    next.scoreboard = scoreboard;
-    next.scoreSeq = ball.seq;
-    next.scoreMeta = { cycle: ball.cycle, innings: ball.innings };
+  const { [ball.seq]: waiting, ...pending } = state.pending;
+  const item = { ...ball, commentary: ball.commentary ?? waiting ?? null };
+  const balls = [...(fresh ? [] : state.balls), item].slice(-FEED_LIMIT);
+  const next = {
+    ...state, balls, pending: fresh ? {} : pending, lastSeq: ball.seq, cycle: ball.cycle,
+    ended: fresh ? null : state.ended,
+  };
+  return withScore(next, ball, scoreboard);
+}
+
+function withCommentary(state, { seq, text, source }) {
+  const line = { text, source: source ?? null };
+  const at = state.balls.findIndex(b => b.seq === Number(seq));
+  if (at >= 0) {
+    const balls = state.balls.slice();
+    balls[at] = { ...balls[at], commentary: line };
+    return { ...state, balls };
   }
-  return next;
+  if (Number(seq) <= state.lastSeq) return state; // older than the feed window
+  const pending = { ...state.pending, [seq]: line };
+  const keys = Object.keys(pending);
+  if (keys.length > FEED_LIMIT) delete pending[Math.min(...keys.map(Number))];
+  return { ...state, pending };
 }
 
 export function feedReducer(state, action) {
@@ -76,6 +109,10 @@ export function feedReducer(state, action) {
     case 'ball': {
       const { type, scoreboard, ...rest } = action.message;
       return withBall(state, toFeedBall(rest), scoreboard);
+    }
+    case 'commentary': {
+      const { type, ...line } = action.message;
+      return withCommentary(state, line);
     }
     case 'rows':
       return action.rows.reduce((s, row) => withBall(s, toFeedBall(row)), state);
@@ -97,4 +134,25 @@ export function battingTeamName(anchor, cycle, innings) {
   const otherOf = t => (t === a ? b : a);
   const first = (cycle - anchor.cycle) % 2 === 0 ? firstOfAnchor : otherOf(firstOfAnchor);
   return innings === 1 ? first : otherOf(first);
+}
+
+// Short sentences for the polite announcer: wickets, fours, sixes, over ends and results.
+export function announceBall(b) {
+  const who = `${b.bowler} to ${b.batter}`;
+  if (b.is_wicket) return `Wicket. ${who}.`;
+  if (b.batter_runs === 6) return `Six. ${who}.`;
+  if (b.batter_runs === 4) return `Four. ${who}.`;
+  return null;
+}
+
+export const announceOver = m => `Over ${m.over_no} complete. ${m.runs} runs.`;
+
+export function teamNames(match) {
+  return { [match.batting_team_id]: match.batting_team, [match.bowling_team_id]: match.bowling_team };
+}
+
+export function resultText(match, ended) {
+  if (!ended || ended.winner === undefined) return null;
+  const winner = ended.winner ? teamNames(match)[ended.winner] : 'Nobody';
+  return `Match over: ${winner} ${ended.result}.`;
 }

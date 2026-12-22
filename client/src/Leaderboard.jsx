@@ -1,0 +1,59 @@
+import { useEffect, useRef, useState } from 'react';
+import { fetchLeaderboard } from './api.js';
+import { useBus } from './bus.js';
+import { loadError } from './messages.js';
+
+export default function Leaderboard({ matchId, bus, resyncs }) {
+  const [state, setState] = useState({ status: 'loading', rows: [] });
+  const [tries, setTries] = useState(0);
+  const stamp = useRef(0); // bumps on every WebSocket update so a slow REST reply cannot overwrite it
+  const cycle = useRef(0);
+
+  useBus(bus, message => {
+    if (message.type !== 'leaderboard' || message.cycle < cycle.current) return;
+    cycle.current = message.cycle;
+    stamp.current++;
+    setState({ status: 'ready', rows: message.rows });
+  });
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const started = stamp.current;
+    fetchLeaderboard(matchId, ctrl.signal)
+      .then(rows => {
+        if (stamp.current === started) setState({ status: 'ready', rows });
+      })
+      .catch(error => {
+        if (error.name === 'AbortError') return;
+        setState(s => (s.status === 'ready' ? s : { status: 'error', rows: [] })); // keep what we show on a resync miss
+      });
+    return () => ctrl.abort();
+  }, [matchId, resyncs, tries]);
+
+  return (
+    <section className="panel" aria-labelledby="lb-heading">
+      <h2 id="lb-heading">Leaderboard</h2>
+      {state.status === 'loading' && <p role="status" className="note">Loading leaderboard…</p>}
+      {state.status === 'error' && (
+        <div role="alert" className="note error">
+          <p>{loadError.leaderboard}</p>
+          <button type="button" onClick={() => { setState({ status: 'loading', rows: [] }); setTries(t => t + 1); }}>Try again</button>
+        </div>
+      )}
+      {state.status === 'ready' && state.rows.length === 0 && (
+        <p className="note">No scores yet. Predict an over to get on the board.</p>
+      )}
+      {state.status === 'ready' && state.rows.length > 0 && (
+        <table className="board">
+          <caption className="sr-only">Prediction points this match</caption>
+          <thead><tr><th scope="col">#</th><th scope="col">Fan</th><th scope="col" className="num">Points</th></tr></thead>
+          <tbody>
+            {state.rows.map((r, i) => (
+              <tr key={`${r.name}-${i}`}><td>{i + 1}</td><th scope="row">{r.name}</th><td className="num">{r.points}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}

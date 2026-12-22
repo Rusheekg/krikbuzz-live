@@ -54,3 +54,43 @@ describe('feed', () => {
     expect(battingTeamName(match, 4, 2)).toBe('Tigers');
   });
 });
+
+describe('commentary', () => {
+  const init = () => feedReducer(emptyFeed, { type: 'init', match });
+  const row = (seq, commentary = null) => ({
+    seq, cycle: 3, innings: 2, over_no: 1, ball_in_over: 1, batter: 'A', bowler: 'B', batter_runs: 4,
+    extra_type: null, extra_runs: 0, is_wicket: false, legal: true, commentary, commentary_source: commentary && 'template',
+  });
+
+  it('a commentary message updates its ball and never adds a row', () => {
+    let s = feedReducer(init(), { type: 'ball', message: msg(371) });
+    s = feedReducer(s, { type: 'commentary', message: { type: 'commentary', seq: 371, text: 'Cracked away', source: 'llm' } });
+    expect(s.balls).toHaveLength(1);
+    expect(s.balls[0].commentary).toEqual({ text: 'Cracked away', source: 'llm' });
+  });
+
+  it('keeps commentary that arrives before its ball', () => {
+    let s = feedReducer(init(), { type: 'commentary', message: { seq: 371, text: 'Early', source: 'template' } });
+    expect(s.balls).toHaveLength(0);
+    s = feedReducer(s, { type: 'ball', message: msg(371) });
+    expect(s.balls.map(b => b.commentary?.text)).toEqual(['Early']);
+    expect(s.pending).toEqual({});
+  });
+
+  it('merges REST rows by seq without duplicates and fills missing commentary', () => {
+    let s = feedReducer(init(), { type: 'ball', message: msg(371) });
+    s = feedReducer(s, { type: 'rows', rows: [row(371, 'Line 1'), row(372, 'Line 2'), row(372, 'Line 2')] });
+    s = feedReducer(s, { type: 'ball', message: msg(372) });
+    expect(s.balls.map(b => b.seq)).toEqual([371, 372]);
+    expect(s.balls.map(b => b.commentary.text)).toEqual(['Line 1', 'Line 2']);
+    expect(s.lastSeq).toBe(372);
+  });
+
+  it('applies a replayed scoreboard even when REST delivered the ball first', () => {
+    let s = feedReducer(init(), { type: 'rows', rows: [row(401)] });
+    expect(s.scoreSeq).toBe(400);
+    s = feedReducer(s, { type: 'ball', message: msg(401) });
+    expect(s.balls).toHaveLength(1);
+    expect(s.scoreboard.runs).toBe(401);
+  });
+});

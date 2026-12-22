@@ -1,0 +1,236 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Predictions from './Predictions.jsx';
+import Chat from './Chat.jsx';
+import Ask from './Ask.jsx';
+import Leaderboard from './Leaderboard.jsx';
+import Announcer from './Announcer.jsx';
+import AuthPanel from './AuthPanel.jsx';
+import { createBus } from './bus.js';
+import { getSnapshot, openPanel, signIn, signOut } from './authStore.js';
+
+const session = { token: 't0ken', user: { id: 'u1', name: 'Asha', email: 'a@x.test', role: 'fan' } };
+const ok = body => ({ ok: true, status: 200, json: async () => body });
+const fail = (status, body) => ({ ok: false, status, json: async () => body });
+const spoken = region => region.textContent.replace(/​/g, '');
+
+// Routes: 'METHOD path-suffix' -> response or function returning one.
+function mockFetch(routes) {
+  const fn = vi.fn(async (url, init = {}) => {
+    const key = `${init.method ?? 'GET'} ${String(url).replace('/api/matches/demo', '')}`;
+    const route = routes[key];
+    if (route === undefined) throw new Error(`unmocked ${key}`);
+    return typeof route === 'function' ? route(init) : route;
+  });
+  vi.stubGlobal('fetch', fn);
+  return fn;
+}
+
+beforeEach(() => signOut());
+afterEach(() => vi.unstubAllGlobals());
+
+describe('Predictions', () => {
+  const target = { target: { cycle: 1, innings: 1, over: 4 } };
+
+  it('asks logged-out visitors to log in instead of showing live controls', async () => {
+    mockFetch({ 'GET /prediction-target': ok(target) });
+    render(<Predictions matchId="demo" bus={createBus()} resyncs={0} />);
+    expect(await screen.findByText(/log in to predict/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '6–10' })).toBeDisabled();
+  });
+
+  it('explains a duplicate 409 in plain words', async () => {
+    signIn(session);
+    mockFetch({
+      'GET /prediction-target': ok(target),
+      'GET /predictions': ok({ predictions: [] }),
+      'POST /predictions': fail(409, { error: 'Duplicate prediction', code: 'duplicate' }),
+    });
+    render(<Predictions matchId="demo" bus={createBus()} resyncs={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: '6–10 runs' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/already predicted this over/i);
+  });
+
+  it('explains a locked 409 in plain words', async () => {
+    signIn(session);
+    mockFetch({
+      'GET /prediction-target': ok(target),
+      'GET /predictions': ok({ predictions: [] }),
+      'POST /predictions': fail(409, { error: 'Prediction locked', code: 'locked' }),
+    });
+    render(<Predictions matchId="demo" bus={createBus()} resyncs={0} />);
+    fireEvent.click(await screen.findByRole('button', { name: '0–5 runs' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/over has already started.*locked/i);
+  });
+
+  it('shows open, locked and scored states with points', async () => {
+    signIn(session);
+    const base = { id: '1', cycle: 1, innings: 1, over_no: 4, bucket: '6-10', actual_runs: null, points: null };
+    const bus = createBus();
+    let rows = [{ ...base, status: 'open' }];
+    mockFetch({ 'GET /prediction-target': ok(target), 'GET /predictions': () => ok({ predictions: rows }) });
+    render(<Predictions matchId="demo" bus={bus} resyncs={0} />);
+    expect((await screen.findAllByText(/locks when the first ball/i)).length).toBeGreaterThan(0);
+    rows = [{ ...base, status: 'locked' }];
+    act(() => bus.emit({ type: 'ball', cycle: 1, innings: 1, over_no: 4 }));
+    await waitFor(() => expect(screen.getAllByText(/locked\. the over has started/i).length).toBeGreaterThan(0));
+    rows = [{ ...base, status: 'scored', actual_runs: 7, points: 10 }];
+    act(() => bus.emit({ type: 'over_scored', cycle: 1, innings: 1, over_no: 4, runs: 7, bucket: '6-10' }));
+    await waitFor(() => expect(screen.getAllByText(/scored: 10 points\. the over had 7 runs/i).length).toBeGreaterThan(0));
+  });
+});
+
+describe('Chat', () => {
+  const history = { messages: [{ id: 1, user: 'Ben', text: 'Hi all', created_at: new Date().toISOString() }] };
+
+  it('lets logged-out visitors read but asks them to log in to send', async () => {
+    mockFetch({ 'GET /chat': ok(history) });
+    render(<Chat matchId="demo" bus={createBus()} resyncs={0} />);
+    expect(await screen.findByText('Hi all')).toBeInTheDocument();
+    expect(screen.getByText(/log in to chat/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/your message/i)).toBeNull();
+    expect(screen.getByRole('log')).toHaveAttribute('aria-live', 'polite');
+  });
+
+  it('shows plain messages for 429 and 422 and keeps the text', async () => {
+    signIn(session);
+    const post = vi.fn()
+      .mockResolvedValueOnce(fail(429, { error: 'Rate limit exceeded' }))
+      .mockResolvedValueOnce(fail(422, { error: 'Abusive message' }));
+    mockFetch({ 'GET /chat': ok(history), 'POST /chat': () => post() });
+    render(<Chat matchId="demo" bus={createBus()} resyncs={0} />);
+    const box = await screen.findByLabelText(/your message/i);
+    fireEvent.change(box, { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/too fast/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(/looks abusive/i));
+    expect(box).toHaveValue('hello');
+  });
+
+  it('adds sent and received messages once, even when both arrive', async () => {
+    signIn(session);
+    const bus = createBus();
+    mockFetch({
+      'GET /chat': ok(history),
+      'POST /chat': ok({ message: { id: 2, text: 'hello', created_at: new Date().toISOString() } }),
+    });
+    render(<Chat matchId="demo" bus={bus} resyncs={0} />);
+    fireEvent.change(await screen.findByLabelText(/your message/i), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText('hello');
+    act(() => bus.emit({ type: 'chat', id: 2, user: 'Asha', text: 'hello', created_at: new Date().toISOString() }));
+    act(() => bus.emit({ type: 'chat', id: 3, user: 'Ben', text: 'again', created_at: new Date().toISOString() }));
+    expect(screen.getAllByText('hello')).toHaveLength(1);
+    expect(screen.getByText('again')).toBeInTheDocument();
+  });
+
+  it('reloads history on resync without duplicating', async () => {
+    mockFetch({ 'GET /chat': ok(history) });
+    const bus = createBus();
+    const { rerender } = render(<Chat matchId="demo" bus={bus} resyncs={0} />);
+    await screen.findByText('Hi all');
+    rerender(<Chat matchId="demo" bus={bus} resyncs={1} />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByText('Hi all')).toHaveLength(1);
+  });
+});
+
+describe('Ask', () => {
+  it('marks a grounded answer and clearly refuses an unsupported question', async () => {
+    mockFetch({
+      'POST /ask': init => (JSON.parse(init.body).question === 'Who wins?'
+        ? ok({ answer: "I can't answer that from the match data.", grounded: false })
+        : ok({ answer: 'Arin Vale has 31 runs.', grounded: true })),
+    });
+    render(<Ask matchId="demo" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Who is the top scorer?' }));
+    expect(await screen.findByText('Arin Vale has 31 runs.')).toBeInTheDocument();
+    expect(screen.getByText(/^Grounded:/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/your question/i), { target: { value: 'Who wins?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByText(/match data cannot answer that/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Not grounded/)).toBeInTheDocument();
+  });
+
+  it('explains an empty question and the rate limit', async () => {
+    mockFetch({ 'POST /ask': fail(429, { error: 'Rate limit exceeded' }) });
+    render(<Ask matchId="demo" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByText(/type a question first/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/your question/i), { target: { value: 'score' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByText(/too many questions/i)).toBeInTheDocument();
+  });
+});
+
+describe('Leaderboard', () => {
+  it('loads from REST then follows the WebSocket message and ignores older cycles', async () => {
+    const bus = createBus();
+    mockFetch({ 'GET /leaderboard': ok({ leaderboard: [{ name: 'Ben', points: 3 }] }) });
+    render(<Leaderboard matchId="demo" bus={bus} resyncs={0} />);
+    expect(await screen.findByRole('rowheader', { name: 'Ben' })).toBeInTheDocument();
+    act(() => bus.emit({ type: 'leaderboard', cycle: 2, rows: [{ name: 'Asha', points: 13 }, { name: 'Ben', points: 3 }] }));
+    const rows = within(screen.getByRole('table')).getAllByRole('row');
+    expect(rows[1]).toHaveTextContent('Asha');
+    act(() => bus.emit({ type: 'leaderboard', cycle: 1, rows: [] }));
+    expect(screen.getByRole('rowheader', { name: 'Asha' })).toBeInTheDocument();
+  });
+
+  it('shows an error with retry, then the empty state', async () => {
+    mockFetch({ 'GET /leaderboard': fail(500, { error: 'x' }) });
+    render(<Leaderboard matchId="demo" bus={createBus()} resyncs={0} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not load the leaderboard/i);
+    vi.stubGlobal('fetch', vi.fn(async () => ok({ leaderboard: [] })));
+    fireEvent.click(screen.getByRole('button', { name: /try again/i }));
+    expect(await screen.findByText(/no scores yet/i)).toBeInTheDocument();
+  });
+});
+
+describe('Announcer', () => {
+  const match = { batting_team_id: 'a', bowling_team_id: 'b', batting_team: 'Lions', bowling_team: 'Tigers' };
+  const ball = extra => ({ type: 'ball', bowler: 'Zev', batter: 'Arin', batter_runs: 1, is_wicket: false, ...extra });
+
+  it('announces wickets, fours, sixes, over ends and results only, never history', () => {
+    const bus = createBus();
+    render(<Announcer bus={bus} match={match} />);
+    const region = screen.getByTestId('announcer');
+    expect(region).toHaveAttribute('aria-live', 'polite');
+    act(() => bus.emit(ball({ batter_runs: 1 }), { live: true }));
+    expect(spoken(region)).toBe('');
+    act(() => bus.emit(ball({ batter_runs: 4 }), { live: false }));
+    expect(spoken(region)).toBe('');
+    act(() => bus.emit(ball({ batter_runs: 4 }), { live: true }));
+    expect(spoken(region)).toBe('Four. Zev to Arin.');
+    act(() => bus.emit(ball({ is_wicket: true }), { live: true }));
+    expect(spoken(region)).toMatch(/^Wicket\./);
+    act(() => bus.emit(ball({ batter_runs: 6 }), { live: true }));
+    expect(spoken(region)).toMatch(/^Six\./);
+    act(() => bus.emit({ type: 'over_scored', over_no: 3, runs: 9 }, { live: true }));
+    expect(spoken(region)).toBe('Over 3 complete. 9 runs.');
+    act(() => bus.emit({ type: 'match_end', winner: 'a', result: 'won by 5 runs' }, { live: true }));
+    expect(spoken(region)).toBe('Match over: Lions won by 5 runs.');
+  });
+});
+
+describe('AuthPanel', () => {
+  it('validates, shows plain server errors, then stores the login and closes', async () => {
+    const post = vi.fn()
+      .mockResolvedValueOnce(fail(409, { error: 'Email taken' }))
+      .mockResolvedValueOnce({ ok: true, status: 201, json: async () => session });
+    vi.stubGlobal('fetch', vi.fn(async () => post()));
+    act(() => openPanel('signup'));
+    render(<AuthPanel />);
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    expect(await screen.findByText(/enter your name/i)).toBeInTheDocument();
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Asha' } });
+    fireEvent.change(screen.getByLabelText('Email'), { target: { value: 'a@x.test' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'Passw0rdOK' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/already has an account/i);
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    await waitFor(() => expect(getSnapshot().auth?.user.name).toBe('Asha'));
+    expect(screen.queryByRole('heading', { name: 'Sign up' })).toBeNull();
+  });
+});

@@ -58,8 +58,33 @@ describe('useMatchStream', () => {
     act(() => first.open());
     act(() => first.send({ type: 'replay_truncated', next_since: 80 }));
     await waitFor(() => expect(FakeSocket.all).toHaveLength(2));
-    expect(String(fetchMock.mock.calls[0][0])).toContain('since=80');
+    expect(fetchMock.mock.calls.map(c => String(c[0])).some(u => u.includes('/balls?since=80'))).toBe(true);
     expect(FakeSocket.all[1].url).toContain('since=82');
     expect(result.current.feed.balls.map(b => b.seq)).toEqual([81, 82]);
+  });
+
+  it('after a reconnect: counts a resync, merges REST rows and commentary by seq, never duplicates', async () => {
+    const rest = { balls: [{ ...row(71), commentary: 'Line 71', commentary_source: 'template' }], next_since: 71 };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => rest })));
+    const seen = [];
+    const { result } = renderHook(() => useMatchStream(match, m => seen.push(m.type)));
+    const first = FakeSocket.all[0];
+    act(() => first.open());
+    expect(result.current.resyncs).toBe(0);
+    act(() => first.send({ type: 'ball', ...row(71), scoreboard: null }));
+    await waitFor(() => expect(result.current.feed.balls[0].commentary?.text).toBe('Line 71'));
+    act(() => first.send({ type: 'commentary', seq: 72, text: 'Early line', source: 'llm' }));
+    act(() => first.drop());
+    await waitFor(() => expect(FakeSocket.all).toHaveLength(2), { timeout: 3000 });
+    const second = FakeSocket.all[1];
+    expect(second.url).toContain('since=71');
+    act(() => second.open());
+    act(() => second.send({ type: 'ball', ...row(71), scoreboard: null })); // replayed
+    act(() => second.send({ type: 'ball', ...row(72), scoreboard: null }));
+    act(() => second.send({ type: 'commentary', seq: 72, text: 'Early line', source: 'llm' }));
+    expect(result.current.resyncs).toBe(1);
+    expect(result.current.feed.balls.map(b => b.seq)).toEqual([71, 72]);
+    expect(result.current.feed.balls.map(b => b.commentary?.text)).toEqual(['Line 71', 'Early line']);
+    expect(seen).toContain('commentary');
   });
 });
