@@ -31,8 +31,8 @@ A real-time cricket match centre with AI.
 | Review gates | Meta AI Muse | Reviews each gate as tester, fan, new user, admin, abusive user, interviewer and company reviewer |
 | Version control | Git and GitHub (public repo) | `.gitignore` committed first; commit and push daily; no secrets in history |
 | Runtime | Node.js LTS installed on the laptop | Check with `node -v`. Use 22 LTS if installed, otherwise 20 |
-| Database | PostgreSQL 16 | Local in Docker; production on Railway |
-| Local DB | Docker Desktop | One-liner in section 12 |
+| Database | PostgreSQL 16 | Native Windows installation locally, Railway in production |
+| Local DB | Windows PostgreSQL service | See section 12 |
 | Backend libs | express, ws, pg, bcryptjs, jsonwebtoken, zod, helmet, cors, express-rate-limit | |
 | Frontend | React + Vite, plain CSS | Mobile-first |
 | Tests | Vitest + supertest (backend), Vitest + Testing Library (frontend) | |
@@ -333,9 +333,13 @@ Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the ma
 
 ## 12. Setup commands (run by us)
 
+For local development, use native PostgreSQL 16 on Windows. Start the PostgreSQL
+service and create the `krikbuzz` database if missing. Set `DATABASE_URL` in
+`.env` to the local connection URL. This replaces Docker only for local development.
+Production and CI remain unchanged.
+
 ```bash
 node -v                                   # Node LTS installed on the laptop
-docker run -d --name kb-pg -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=krikbuzz -p 5432:5432 postgres:16
 
 mkdir krikbuzz-live && cd krikbuzz-live
 git init -b main
