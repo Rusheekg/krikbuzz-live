@@ -13,6 +13,7 @@ export const prediction = z.strictObject({
 export const chat = z.strictObject({ text });
 export const ask = z.strictObject({ question: text });
 const integer = z.string().regex(/^\d+$/).transform(Number).pipe(z.int());
+export const subscription = z.strictObject({ matchId: text, since: integer });
 export const balls = z.strictObject({
   since: integer.default(0),
   limit: integer.pipe(z.number().min(1).max(500)).default(500),

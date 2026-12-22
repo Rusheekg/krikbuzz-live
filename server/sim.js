@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { pool, transaction } from './db.js';
+import { broadcast, messages } from './hub.js';
 import { inningsOver, isLegal, matchResult, oversString, requiredRate, runRate } from './score.js';
 
 // A counter-based draw lets the database cursor fully determine the next ball.
@@ -86,7 +87,7 @@ async function saveMatch(client, state) {
 const resumeAt = "updated_at + interval '20 seconds'";
 
 export async function tick(matchId, { manual = false } = {}) {
-  return transaction(async client => {
+  const outcome = await transaction(async client => {
     const { rows: [state] } = await client.query(`
       SELECT *, clock_timestamp() < ${resumeAt} AS within_break
       FROM matches WHERE id=$1 FOR UPDATE`, [matchId]);
@@ -100,14 +101,16 @@ export async function tick(matchId, { manual = false } = {}) {
     // Keep the delivered ball's participants and position across innings changes.
     const before = { ...state };
     const scoreboard = applyDelivery(state, delivery);
-    const { rows: [ball] } = await client.query(`
+    const { rows: [row] } = await client.query(`
       INSERT INTO balls (
         match_id, cycle, seq, innings, over_no, ball_in_over,
         batter_id, bowler_id, batting_team_id, batter_runs, extra_type, extra_runs,
         is_wicket, legal, score_after, wickets_after, overs_after, created_at
       ) VALUES (
         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,clock_timestamp()
-      ) RETURNING *`, [
+      ) RETURNING *,
+        (SELECT name FROM players WHERE id=balls.batter_id) AS batter,
+        (SELECT name FROM players WHERE id=balls.bowler_id) AS bowler`, [
       matchId, before.cycle, before.next_seq, before.innings, before.over_no,
       before.ball_in_over + Number(delivery.legal), before.striker_id, before.bowler_id,
       before.batting_team_id, delivery.batter_runs, delivery.extra_type, delivery.extra_runs,
@@ -120,9 +123,17 @@ export async function tick(matchId, { manual = false } = {}) {
       [matchId, before.cycle, before.innings, before.over_no]);
     }
     await saveMatch(client, state);
+    const { batter, bowler, ...ball } = row;
     ball.seq = Number(ball.seq);
-    return { ball, scoreboard, result: matchResult(state) };
+    return { ball, scoreboard, result: matchResult(state), batter, bowler };
   });
+  if (!outcome) return null;
+
+  // Both the timer and admin route publish only after transaction() commits.
+  const { ball, scoreboard, result, batter, bowler } = outcome;
+  broadcast(matchId, messages.ball(ball, batter, bowler, scoreboard));
+  if (result) broadcast(matchId, messages.matchEnd(ball.cycle, result), ball.seq);
+  return { ball, scoreboard, result };
 }
 
 export function startSimulator(matchId, intervalMs = 3000) {
