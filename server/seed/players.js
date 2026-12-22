@@ -1,4 +1,7 @@
 import { transaction } from '../db.js';
+import { randomUUID } from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import { login } from '../schemas.js';
 
 const teams = [
   {
@@ -25,7 +28,23 @@ const roles = [
 ];
 
 export async function seed() {
+  const accounts = await Promise.all(['admin', 'fan'].map(async role => {
+    const prefix = 'SEED_' + role.toUpperCase();
+    const credentials = login.safeParse({
+      email: process.env[prefix + '_EMAIL'], password: process.env[prefix + '_PASSWORD'],
+    });
+    if (!credentials.success) throw new Error(`Set valid ${prefix}_EMAIL and ${prefix}_PASSWORD`);
+    return { role, email: credentials.data.email, hash: await bcrypt.hash(credentials.data.password, 10) };
+  }));
   await transaction(async client => {
+    for (const { role, email, hash } of accounts) {
+      await client.query(`
+        INSERT INTO users (id, email, name, password_hash, role, created_at)
+        VALUES ($1,$2,$3,$4,$5,now()) ON CONFLICT (email) DO NOTHING`,
+      [randomUUID(), email, role === 'admin' ? 'Demo Admin' : 'Demo Fan', hash, role]);
+      const { rows: [user] } = await client.query('SELECT role FROM users WHERE email=$1', [email]);
+      if (user.role !== role) throw new Error('Seed email belongs to another role');
+    }
     for (const team of teams) {
       await client.query(
         'INSERT INTO teams (id, name) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING',

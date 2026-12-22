@@ -85,14 +85,14 @@ async function saveMatch(client, state) {
 
 const resumeAt = "updated_at + interval '20 seconds'";
 
-export async function tick(matchId) {
+export async function tick(matchId, { manual = false } = {}) {
   return transaction(async client => {
     const { rows: [state] } = await client.query(`
       SELECT *, clock_timestamp() < ${resumeAt} AS within_break
       FROM matches WHERE id=$1 FOR UPDATE`, [matchId]);
-    if (!state) throw new Error(`Unknown match: ${matchId}`);
+    if (!state) throw Object.assign(new Error('Unknown match'), { status: 404 });
     if (state.status === 'intermission') {
-      if (state.within_break) return null;
+      if (manual || state.within_break) return null;
       startInnings(state, 1);
     }
 
@@ -113,6 +113,12 @@ export async function tick(matchId) {
       before.batting_team_id, delivery.batter_runs, delivery.extra_type, delivery.extra_runs,
       delivery.is_wicket, delivery.legal, scoreboard.runs, scoreboard.wickets, scoreboard.overs,
     ]);
+    if (before.ball_in_over === 0) {
+      await client.query(`
+        UPDATE predictions SET status='locked'
+        WHERE match_id=$1 AND cycle=$2 AND innings=$3 AND over_no=$4 AND status='open'`,
+      [matchId, before.cycle, before.innings, before.over_no]);
+    }
     await saveMatch(client, state);
     ball.seq = Number(ball.seq);
     return { ball, scoreboard, result: matchResult(state) };

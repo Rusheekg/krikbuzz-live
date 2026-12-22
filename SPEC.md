@@ -199,7 +199,7 @@ Indexes:
 - **Innings 1 end:** 10 wickets, or 20 overs complete.
 - **Innings 2 end:** target reached, 10 wickets, or 20 overs complete. Required run rate is `(target - runs) * 6 / balls_left`.
 - **Match end:** after innings 2, status becomes `intermission` for 20 s (broadcast `match_end` with the winner), then a new cycle starts with `cycle + 1` and `innings = 1`. Only two teams exist. The team that chased in the previous cycle bats first in the new cycle. `seq` keeps counting.
-- **Prediction target:** the first over of the current innings that has no legal ball yet. Its status is `open` until its first ball is inserted, then `locked`.
+- **Prediction target:** the first over of the current innings with no stored delivery. Its status is `open` until its first delivery is inserted, including a wide or no-ball, then `locked`.
 - **Buckets:** `0-5`, `6-10`, `11+` (runs scored in that over, including extras).
 - **Points:** exact bucket 10. Neighbouring bucket 3. Otherwise 0.
 - **Adjacency:** `0-5` ↔ `6-10` ↔ `11+`.
@@ -217,7 +217,7 @@ Every route uses `zod` validation. Bad input returns 400 with `{"error":"..."}`.
 |---|---|---|---|---|---|
 | GET | `/api/health` | none | | 200 `{"status":"ok"}` | |
 | POST | `/api/auth/signup` | none | `{email,password,name}` | 201 `{"token","user"}` | 400 invalid, 409 email taken |
-| POST | `/api/auth/login` | none | `{email,password}` | 200 `{"token","user"}` | 400 invalid, 401 bad credentials |
+| POST | `/api/auth/login` | none | `{email,password}` | 200 `{"token","user"}` | 400 invalid, 401 bad credentials, 429 |
 | GET | `/api/matches` | none | | 200 `{"matches":[...]}` | |
 | GET | `/api/matches/:id/balls` | none | `?since=<seq>` (default 0), `limit` (max 500) | 200 `{"balls":[...],"next_since":N}` | 404 unknown match |
 | WS | `/ws?matchId=<id>&since=<seq>` | none | | JSON messages (section 6.1) | closes 1008 on bad params |
@@ -225,7 +225,11 @@ Every route uses `zod` validation. Bad input returns 400 with `{"error":"..."}`.
 | GET | `/api/matches/:id/leaderboard` | none | | 200 `{"leaderboard":[{"name","points"}]}` | 404 |
 | POST | `/api/matches/:id/chat` | fan or admin | `{text}` | 201 `{"message":{...}}` | 400, 401, 404, 422 abuse, 429 rate limit |
 | POST | `/api/matches/:id/ask` | none (IP rate limited) | `{question}` | 200 `{"answer":"...","grounded":true}` | 400, 404, 429 |
-| POST | `/api/matches/:id/simulate` | admin only | | 200 `{"status":"generated","ball":{...}}` | 401, 403 non-admin, 404 |
+| POST | `/api/matches/:id/simulate` | admin only | | 200 `{"status":"generated","ball":{...}}` | 401, 403 non-admin, 404, 409 intermission |
+
+Signup always creates a `fan` and ignores any supplied role. The seed creates one admin and one fan test account from `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, `SEED_FAN_EMAIL` and `SEED_FAN_PASSWORD`. Keep real credentials in the environment.
+
+During intermission, simulate returns 409 `{"error":"intermission"}`.
 
 `simulate` behaviour: generates one delivery immediately through the same transaction as the background simulator, broadcasts it, and returns it. The background simulator keeps running. Documented in README and ARCHITECTURE.md.
 

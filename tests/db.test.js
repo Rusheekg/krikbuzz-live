@@ -39,6 +39,8 @@ it('seeds both elevens and the live demo without changing them on repeat', async
   }]);
   await seed();
   expect(await demo()).toEqual(initial);
+  const users = await pool.query('SELECT role FROM users ORDER BY role');
+  expect(users.rows).toEqual([{ role: 'admin' }, { role: 'fan' }]);
   const squads = await pool.query(`
     SELECT t.id, count(p.id)::int AS players FROM teams t
     LEFT JOIN players p ON p.team_id = t.id GROUP BY t.id ORDER BY t.id

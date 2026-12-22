@@ -1,0 +1,187 @@
+import { randomUUID } from 'node:crypto';
+import { beforeAll, beforeEach, expect, it } from 'vitest';
+import request from 'supertest';
+import jwt from 'jsonwebtoken';
+import bcrypt from 'bcryptjs';
+import './testSchema.js';
+import { pool } from '../server/db.js';
+import { createApp } from '../server/app.js';
+import { nextDelivery } from '../server/sim.js';
+
+let api, fan, admin, id, path;
+const signup = { name: 'Test', email: 'signup@example.test', password: 'Test1' + randomUUID() };
+const pick = { innings: 1, over: 1, bucket: '0-5' };
+const chat = { text: 'Hello' };
+const ask = { question: 'What happened?' };
+
+beforeAll(async () => {
+  const client = request(createApp());
+  async function login(role) {
+    const prefix = 'SEED_' + role.toUpperCase();
+    const { body } = await client.post('/api/auth/login').send({
+      email: process.env[prefix + '_EMAIL'], password: process.env[prefix + '_PASSWORD'],
+    }).expect(200);
+    expect(body.user.role).toBe(role);
+    expect(body.user).not.toHaveProperty('password_hash');
+    return 'Bearer ' + body.token;
+  }
+  fan = await login('fan');
+  admin = await login('admin');
+});
+
+beforeEach(async () => {
+  api = request(createApp());
+  id = randomUUID();
+  path = '/api/matches/' + id;
+  await pool.query(`
+    INSERT INTO matches (id, status, cycle, batting_team_id, bowling_team_id, innings,
+      over_no, ball_in_over, runs, wickets, legal_balls, striker_id, non_striker_id,
+      bowler_id, next_seq, updated_at)
+    VALUES ($1,'live',1,'tigers','lions',1,1,0,0,0,0,'tigers-1','tigers-2','lions-8',1,now())`, [id]);
+});
+
+function post(route, data, token = fan) {
+  return api.post(path + '/' + route).set('Authorization', token).send(data);
+}
+
+it('enforces startup secret, Helmet, CORS, JSON parsing and body limits', async () => {
+  const { JWT_SECRET, CORS_ORIGIN } = process.env;
+  try {
+    delete process.env.JWT_SECRET;
+    expect(() => createApp()).toThrow(/JWT_SECRET/);
+    process.env.JWT_SECRET = 'change-me';
+    expect(() => createApp()).toThrow(/JWT_SECRET/);
+    process.env.JWT_SECRET = JWT_SECRET;
+    process.env.CORS_ORIGIN = 'https://a.test, https://b.test';
+    const client = request(createApp());
+    await client.get('/api/health').set('Origin', 'https://b.test')
+      .expect('Access-Control-Allow-Origin', 'https://b.test').expect('X-Content-Type-Options', 'nosniff');
+    const denied = await client.get('/api/health').set('Origin', 'https://other.test');
+    expect(denied.headers).not.toHaveProperty('access-control-allow-origin');
+  } finally {
+    process.env.JWT_SECRET = JWT_SECRET;
+    if (CORS_ORIGIN === undefined) delete process.env.CORS_ORIGIN;
+    else process.env.CORS_ORIGIN = CORS_ORIGIN;
+  }
+  await api.post('/api/auth/login').type('json').send('{').expect(400);
+  await api.post('/api/auth/signup').send({ ...signup, name: 'a'.repeat(10240) }).expect(413);
+});
+
+it('forces fan signup, hashes passwords, issues expiring JWTs and rejects duplicates', async () => {
+  const { body } = await api.post('/api/auth/signup').send({ ...signup, role: 'admin' }).expect(201);
+  expect(body.user).toEqual({ id: expect.any(String), email: signup.email, name: signup.name, role: 'fan' });
+  const claims = jwt.verify(body.token, process.env.JWT_SECRET);
+  expect(claims.sub).toBe(body.user.id);
+  expect(claims.exp).toBeGreaterThan(claims.iat);
+  const { rows: [row] } = await pool.query('SELECT password_hash FROM users WHERE id=$1', [claims.sub]);
+  expect(bcrypt.getRounds(row.password_hash)).toBe(10);
+  await api.post('/api/auth/signup').send(signup).expect(409);
+  const credentials = { email: signup.email, password: signup.password };
+  const login = await api.post('/api/auth/login').send(credentials).expect(200);
+  expect(login.body.user).toEqual(body.user);
+  await api.post('/api/auth/login').send({ ...credentials, password: 'Mistake123' }).expect(401);
+});
+
+it('rejects malformed signup and login data and limits login by IP', async () => {
+  for (const invalid of [{ email: 'bad' }, { password: 'Ab1' }, { password: 'abcdefgh' },
+    { password: '12345678' }, { name: ' ' }]) {
+    const res = await api.post('/api/auth/signup').send({ ...signup, ...invalid }).expect(400);
+    expect(res.body).toEqual({ error: expect.any(String) });
+  }
+  const login = () => api.post('/api/auth/login').send({ email: 'bad', password: signup.password });
+  for (let i = 0; i < 10; i++) await login().expect(400);
+  await login().expect(429);
+});
+
+it('requires authentication and restricts simulation to admins', async () => {
+  for (const route of ['predictions', 'chat', 'simulate']) {
+    await api.post(path + '/' + route).expect(401);
+  }
+  await post('chat', chat, 'Bearer invalid').expect(401);
+  const expired = jwt.sign({ sub: randomUUID(), role: 'admin' }, process.env.JWT_SECRET, { expiresIn: -1 });
+  await post('simulate', {}, 'Bearer ' + expired).expect(401);
+  await post('simulate').expect(403);
+});
+
+it('returns 404 for every route on an unknown match', async () => {
+  path = '/api/matches/unknown';
+  for (const route of ['balls', 'leaderboard']) await api.get(path + '/' + route).expect(404);
+  await post('predictions', pick).expect(404);
+  await post('chat', chat).expect(404);
+  await api.post(path + '/ask').send(ask).expect(404);
+  await post('simulate', {}, admin).expect(404);
+});
+
+it('lists matches, simulates through tick, pages balls and rejects intermission', async () => {
+  const list = await api.get('/api/matches').expect(200);
+  expect(list.body.matches.some(m => m.id === id)).toBe(true);
+  for (const seq of [1, 2]) {
+    const { body } = await post('simulate', undefined, admin).expect(200);
+    expect(body).toEqual({ status: 'generated', ball: expect.objectContaining({ match_id: id, seq }) });
+  }
+  const balls = path + '/balls';
+  const page = await api.get(balls + '?limit=1').expect(200);
+  expect(page.body).toEqual({ balls: [expect.objectContaining({ seq: 1 })], next_since: 1 });
+  const second = await api.get(balls + '?since=1&limit=500').expect(200);
+  expect(second.body).toEqual({ balls: [expect.objectContaining({ seq: 2 })], next_since: 2 });
+  await api.get(balls + '?since=2').expect(200, { balls: [], next_since: 2 });
+  for (const query of ['limit=501', 'limit=0', 'since=-1', 'since=1.2', 'since=1&since=2']) {
+    await api.get(balls + '?' + query).expect(400);
+  }
+  await pool.query("UPDATE matches SET status='intermission' WHERE id=$1", [id]);
+  await post('simulate', {}, admin).expect(409, { error: 'intermission' });
+});
+
+it.each(['wide', 'noball', null])('locks predictions on the first delivery (%s)', async extra => {
+  let seq = 1;
+  while (nextDelivery({ cycle: 1, next_seq: seq }).extra_type !== extra) seq++;
+  await pool.query('UPDATE matches SET next_seq=$2 WHERE id=$1', [id, seq]);
+  await post('predictions', { ...pick, bucket: 'invalid' }).expect(400);
+  await post('predictions', { ...pick, over: 2 }).expect(409);
+  const responses = await Promise.all([post('predictions', pick), post('predictions', pick)]);
+  expect(responses.map(r => r.status).sort()).toEqual([201, 409]);
+  expect(responses.find(r => r.status === 201).body.prediction).toMatchObject({ status: 'open', cycle: 1 });
+  await post('simulate', {}, admin).expect(200);
+  await post('predictions', pick, admin).expect(409);
+  const locked = await pool.query('SELECT status FROM predictions WHERE match_id=$1', [id]);
+  expect(locked.rows).toEqual([{ status: 'locked' }]);
+  await post('predictions', { ...pick, over: 2 }, admin).expect(201);
+});
+
+it('sums current cycle points and sorts ties by name', async () => {
+  await post('predictions', pick).expect(201);
+  await post('predictions', pick, admin).expect(201);
+  await pool.query("UPDATE predictions SET points=3, status='scored' WHERE match_id=$1", [id]);
+  const url = path + '/leaderboard';
+  await api.get(url).expect(200, { leaderboard: [{ name: 'Demo Admin', points: 3 }, { name: 'Demo Fan', points: 3 }] });
+  await pool.query(`INSERT INTO predictions (match_id,cycle,user_id,innings,over_no,points,status)
+    SELECT $1,1,id,1,2,10,'scored' FROM users WHERE role='fan' AND name='Demo Fan'`, [id]);
+  await api.get(url).expect(200, { leaderboard: [{ name: 'Demo Fan', points: 13 }, { name: 'Demo Admin', points: 3 }] });
+  await pool.query('UPDATE matches SET cycle=2 WHERE id=$1', [id]);
+  await api.get(url).expect(200, { leaderboard: [] });
+});
+
+it('validates and moderates chat and throttles the sixth message per user and match', async () => {
+  await post('chat', { text: ' ' }).expect(400);
+  await post('chat', { text: 'bad\0text' }).expect(400);
+  await request(createApp({ isAbusive: () => true })).post(path + '/chat')
+    .set('Authorization', fan).send(chat).expect(422);
+  for (let i = 0; i < 5; i++) {
+    const { body } = await post('chat', chat).expect(201);
+    expect(body.message).toMatchObject({ match_id: id, ...chat });
+  }
+  await post('chat', chat).expect(429);
+  await post('chat', chat, admin).expect(201);
+  expect((await pool.query('SELECT id FROM chat_messages WHERE match_id=$1', [id])).rowCount).toBe(6);
+});
+
+it('validates Ask and limits public refusals to ten per IP', async () => {
+  const url = path + '/ask';
+  await request(createApp()).post(url).send({ question: '' }).expect(400);
+  for (let i = 0; i < 10; i++) {
+    await api.post(url).send(ask).expect(200, {
+      answer: "I can't answer that from the match data.", grounded: false,
+    });
+  }
+  await api.post(url).send(ask).expect(429);
+});
