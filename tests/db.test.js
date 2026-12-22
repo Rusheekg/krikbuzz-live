@@ -6,7 +6,9 @@ import './testSchema.js';
 it('creates the section 4 tables and indexes and applies the migration once', async () => {
   await migrate();
   const migrations = await pool.query('SELECT name FROM schema_migrations ORDER BY name');
-  expect(migrations.rows).toEqual([{ name: '001_init.sql' }, { name: '002_non_striker.sql' }]);
+  expect(migrations.rows.map(row => row.name)).toEqual([
+    '001_init.sql', '002_non_striker.sql', '003_hybrid_ai.sql',
+  ]);
   const tables = await pool.query('SELECT tablename FROM pg_tables WHERE schemaname = current_schema()');
   expect(tables.rows.map(row => row.tablename).sort()).toEqual([
     'ai_usage', 'balls', 'chat_messages', 'matches', 'players',

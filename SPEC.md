@@ -39,7 +39,7 @@ A real-time cricket match centre with AI.
 | Load test | Node script with `ws`, 50 clients | `scripts/loadtest.js`, no extra install |
 | Security | Helmet, CORS allowlist, JSON body limit, JWT expiry, gitleaks for secret-history scan | |
 | CI | GitHub Actions: install, lint, test on every push | |
-| LLM | Google Gemini API, behind one wrapper (`server/ai.js`) | Gemma 4 26B A4B with minimal thinking and deterministic fallback |
+| LLM | Google Gemini API, behind one wrapper (`server/ai.js`) | Gemma 4 26B A4B and Gemini 3.5 Flash-Lite with deterministic fallback |
 | Hosting | Railway: always-on web service plus Railway PostgreSQL | Backup: Render paid tier. Never Render free for the final link |
 | Live check | Incognito window and curl | Run before submit |
 
@@ -72,8 +72,8 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 │     │          update match state, commit                        │
 │     ├──► hub.broadcast(ball)           (after commit)            │
 │     └──► commentary queue ──► commentary.js worker               │
-│                                 ├─ ai.js (timeout by env, 2 calls)│
-│                                 ├─ quota guard (daily counter)   │
+│                                 ├─ ai.js (timeouts and breakers) │
+│                                 ├─ per-model quota guard         │
 │                                 └─ fallback template on any miss │
 │                                                                  │
 │  hub.js: per-match rooms, subscribe-buffer-replay-dedupe,        │
@@ -92,7 +92,7 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 
 1. **Simulator tick (every 3 s).** In one transaction: lock the `matches` row (`SELECT ... FOR UPDATE`), compute the next delivery from match state, insert the `balls` row with `seq = next_seq`, update the match state (score snapshot, over, wickets, target, `next_seq + 1`), commit. Only after commit, call `hub.broadcast`, which sends the ball and the new scoreboard. Only after commit, queue commentary.
 2. **Restart recovery.** On boot, load each `matches` row (cycle, innings, over, wickets, target, `next_seq`, striker, non-striker and bowler) and resume. `seq` never resets.
-3. **Commentary (async).** After commit and ball broadcast, two workers handle up to 200 waiting balls without delaying the feed. Attempt at most 20 commentary requests per rolling minute across matches, only with a client in the match room. Use varied deterministic ball templates if nobody is watching, the queue is full, a limit or pause applies, the provider is off, fails or times out, or grounding fails. Write exactly one `commentary` line and `commentary_source` (`llm` or `template`) per ball, then broadcast `commentary` with that seq. On startup, fill missing lines with templates without replacing existing lines.
+3. **Commentary (async).** After commit and ball broadcast, two workers handle up to 200 waiting balls without delaying the feed. Use the routing and limits in section 5.1. Use a deterministic template for overflow, stale jobs, empty rooms and any ball without a usable model response. Write exactly one line, its source and the optional model name together, then broadcast `commentary` with that seq. On startup, fill missing lines with templates without replacing existing lines.
 4. **Reconnect.** Client connects with `since=<last seq>`. Server validates params, subscribes to the room and buffers live messages, replays `balls WHERE seq > since ORDER BY seq LIMIT 1000`, then flushes the buffer skipping any `seq` already sent. If more than 1000 are missing, the server sends `{"type":"replay_truncated","next_since":N}` and the client calls the REST balls endpoint to page through the rest.
 5. **Over completes.** In the transaction that stores the sixth legal ball or the delivery ending the innings, mark only the over's `locked` predictions `scored`. Set `actual_runs`, `points` and `scored_at`. At innings end also settle predictions for overs that never started. After commit broadcast `over_scored` for the played over and `leaderboard`.
 6. **Prediction request.** One transaction: lock the match row, check the target over has not started and the cycle matches, insert with status `open`. The unique key `(match_id, cycle, user_id, innings, over_no)` is the final guard against double predictions.
@@ -123,7 +123,7 @@ krikbuzz-live/
 │   ├── sim.js              # simulator + match state
 │   ├── score.js            # PURE: legal balls, overs, run rate, buckets, points
 │   ├── hub.js              # WebSocket rooms, replay, heartbeat
-│   ├── ai.js               # Gemini wrapper, quota guard, timeout and pause
+│   ├── ai.js               # Google API wrapper, per-model limits, retries and breakers
 │   ├── commentary.js       # post-commit workers and templates
 │   ├── grounding.js        # shared name, number and vocabulary checks
 │   ├── ask.js              # intents, SQL, computed answers, checks
@@ -168,6 +168,7 @@ balls         (id bigserial pk, match_id text fk, cycle int, seq bigint,
                extra_runs int, is_wicket bool, legal bool,
                score_after int, wickets_after int, overs_after text,
                commentary text null, commentary_source text null, -- llm|template
+               commentary_model text null,                  -- model used for a grounded line
                created_at timestamptz,
                unique (match_id, seq))
 
@@ -180,7 +181,7 @@ predictions   (id bigserial pk, match_id text fk, cycle int, user_id uuid fk,
 
 chat_messages (id bigserial pk, match_id text fk, user_id uuid fk, text text, created_at timestamptz)
 
-ai_usage      (day date pk, llm_calls int)                 -- daily quota guard
+ai_usage      (day date, model text, llm_calls int, primary key (day, model))
 ```
 
 Indexes:
@@ -212,10 +213,19 @@ Indexes:
 
 ### 5.1 AI settings and grounding
 
-- `LLM_PROVIDER=google` or `gemini` selects Google's [Gemma on the Gemini API](https://gemma.ai/deployment/gemini-api/). `none` disables calls. Set `LLM_MODEL=gemma-4-26b-a4b-it` and supply `LLM_API_KEY` privately. Use the API key header, minimal thinking, short output and no reasoning text. Never log the key.
-- `LLM_TIMEOUT_MS` sets the deadline per call (default 2000). Any HTTP 429 or 5xx pauses all three uses for 60 seconds.
-- `LLM_DAILY_BUDGET_REQUESTS` caps total attempts per UTC day in `ai_usage`. Count attempts before sending, including failures and timeouts. Reserve the last 500 for Ask and moderation together. A missing or nonpositive cap disables calls.
-- The model only rephrases a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Fall back to the corresponding template. Unsupported questions never go to the provider.
+P6.1 uses the Google Gemini API with `LLM_PROVIDER=google` or `gemini`. Use `none` to disable calls. Send `LLM_API_KEY` privately in the API key header and never log it. Set `thinkingLevel` to `minimal` and `includeThoughts` to false. This disables thinking for [Gemma 4](https://gemma.ai/deployment/gemini-api/#thinking) and selects the lowest level for [Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/thinking#thinking-levels). Keep output short and discard reasoning.
+
+| Model | Uses | Rolling minute | UTC day |
+|---|---|---|---|
+| `LLM_MODEL=gemma-4-26b-a4b-it` | Primary commentary | `LLM_RPM` | `LLM_DAILY_BUDGET_REQUESTS` |
+| `LLM_SECONDARY_MODEL=gemini-3.5-flash-lite` | Ask, moderation and eligible commentary fallback | `LLM_SECONDARY_RPM` total, at most half rounded down for commentary | `LLM_SECONDARY_DAILY_BUDGET` total, final `LLM_SECONDARY_RESERVED` calls for Ask and moderation only |
+
+- Count every attempt before sending in `ai_usage` by model and UTC day, including retries, failures and timeouts. Enforce rolling limits across matches. A missing or nonpositive budget or RPM disables that model.
+- Start commentary requests only while a client is connected to the match and the ball is under 10 seconds old. Retry a Gemma HTTP 503 once after 300–800 ms of random jitter. Recheck freshness, room, breaker and limits before every attempt.
+- If Gemma fails, produces an ungrounded line or is unavailable, try Flash-Lite once only for a wicket, four, six, completed over, a batter reaching or crossing 50 or 100, or the end of an innings or match. Count only that batter's runs in the same innings and cycle. Otherwise use the template. Discard stale results.
+- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
+- Each model has its own breaker. Five consecutive failed requests open it for 30 seconds. Allow one trial after that interval. Success resets the failure count and closes the breaker. A failed trial opens it again. HTTP 429 also pauses only that model for `Retry-After` (seconds or HTTP date), defaulting to 60 seconds.
+- Both models may only rephrase a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Ask falls back to its SQL-derived answer. Unsupported questions never go to the provider.
 
 ### 5.2 Ask intents
 
@@ -261,7 +271,7 @@ During intermission, simulate returns 409 `{"error":"intermission"}`.
 
 `simulate` behaviour: generates one delivery immediately through the same transaction as the background simulator, broadcasts it, and returns it. The background simulator keeps running. Documented in README and ARCHITECTURE.md.
 
-GET balls includes nullable `commentary` and `commentary_source` on each ball. Both are null while the async write is pending. Once stored, the source is `llm` or `template`.
+GET balls includes nullable `commentary`, `commentary_source` and `commentary_model` on each ball. All three are null while the async write is pending. The source is `llm` or `template`. New LLM lines store the model name. Templates and pre-migration lines have a null model. The WebSocket message stays unchanged.
 
 Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the match data.","grounded":false}`.
 

@@ -31,7 +31,7 @@ export function grounded(line, fact, names, vocabulary) {
   return true;
 }
 
-export async function rephrase(kind, fact, names, vocabulary, llm = generate) {
-  const line = await llm(kind, instruction, fact);
-  return grounded(line, fact, names, vocabulary) ? line : null;
+export async function rephrase(kind, fact, names, vocabulary, llm = generate, options) {
+  const line = await llm(kind, instruction, fact, options);
+  return grounded(line?.text, fact, names, vocabulary) ? line : null;
 }

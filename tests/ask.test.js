@@ -49,9 +49,9 @@ it.each([
 });
 
 it('does not pass questions, unsupported requests or invented facts through to the user', async () => {
-  const llm = vi.fn().mockResolvedValueOnce('Zev Alder leads with 12 runs.')
-    .mockResolvedValueOnce('Zev Alder leads with 13 runs.')
-    .mockResolvedValueOnce('Zev Alder leads with 12 runs for Tigers.');
+  const llm = vi.fn().mockResolvedValueOnce({ text: 'Zev Alder leads with 12 runs.' })
+    .mockResolvedValueOnce({ text: 'Zev Alder leads with 13 runs.' })
+    .mockResolvedValueOnce({ text: 'Zev Alder leads with 12 runs for Tigers.' });
   for (const question of ['Who will win?', 'Predict the current score tomorrow', 'Who is batting and why?']) {
     expect(await answerQuestion('demo', question, llm)).toEqual({
       grounded: false, answer: "I can't answer that from the match data.",

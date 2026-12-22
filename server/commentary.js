@@ -36,11 +36,24 @@ export function template(ball) {
   return delivery(ball).fact;
 }
 
-async function storeLine(ball, text, source) {
+async function highlight(ball) {
+  const { match_id, cycle, innings, batter_id, seq, batter_runs } = ball;
+  if (ball.is_wicket || batter_runs === 4 || batter_runs === 6 || ball.overEnded) return true;
+  if (!batter_runs || ball.score_after < 50) return false;
+  // Count only this batter's runs before this delivery, even if newer balls
+  // have been committed while the commentary worker was busy.
+  const { rows: [{ before }] } = await pool.query(`
+    SELECT coalesce(sum(batter_runs), 0)::int AS before FROM balls
+    WHERE match_id=$1 AND cycle=$2 AND innings=$3 AND batter_id=$4 AND seq<$5`,
+  [match_id, cycle, innings, batter_id, seq]);
+  return [50, 100].some(mark => before < mark && before + batter_runs >= mark);
+}
+
+async function storeLine(ball, text, source, model = null) {
   const { match_id, seq } = ball;
   const { rowCount } = await pool.query(`
-    UPDATE balls SET commentary=$3, commentary_source=$4
-    WHERE match_id=$1 AND seq=$2 AND commentary IS NULL`, [match_id, seq, text, source]);
+    UPDATE balls SET commentary=$3, commentary_source=$4, commentary_model=$5
+    WHERE match_id=$1 AND seq=$2 AND commentary IS NULL`, [match_id, seq, text, source, model]);
   if (rowCount) broadcast(match_id, messages.commentary(Number(seq), text, source), Number(seq));
 }
 
@@ -51,8 +64,19 @@ export function createCommentaryQueue({ connected = hasClients, write = storeLin
   async function run(ball) {
     const { fact, vocabulary } = delivery(ball);
     const names = ball.extra_type ? [ball.bowler] : [ball.batter, ball.bowler];
-    const line = connected(ball.match_id) && await rephrase('commentary', fact, names, vocabulary, llm);
-    await write(ball, line || fact, line ? 'llm' : 'template');
+    const expires = new Date(ball.created_at).getTime() + 10_000;
+    const canAttempt = () => Date.now() < expires && connected(ball.match_id);
+    const attempt = fallback => rephrase('commentary', fact, names, vocabulary, llm, { fallback, canAttempt });
+    let line;
+    try {
+      if (canAttempt()) line = await attempt(false);
+      if (!line && canAttempt() && await highlight(ball) && canAttempt()) line = await attempt(true);
+    } catch {
+      // Even if a milestone lookup fails, finish the ball with its template.
+      line = null;
+    }
+    if (line && Date.now() < expires) await write(ball, line.text, 'llm', line.model);
+    else await write(ball, fact, 'template');
   }
 
   function failed() {

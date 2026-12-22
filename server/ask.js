@@ -96,5 +96,5 @@ export async function answerQuestion(matchId, question, llm) {
   if (!intent) return { answer: "I can't answer that from the match data.", grounded: false };
   const { text, names, vocabulary } = await compute(matchId, intent);
   const line = vocabulary && await rephrase('ask', text, names, vocabulary, llm);
-  return { answer: line || text, grounded: true };
+  return { answer: line?.text || text, grounded: true };
 }

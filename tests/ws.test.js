@@ -69,7 +69,9 @@ it('persists one line per ball before broadcasting, including recovery of unfini
   await tick(id);
   await vi.waitFor(async () => {
     const page = await request(server).get('/api/matches/' + id + '/balls').expect(200);
-    expect(page.body.balls[0]).toMatchObject({ commentary: expect.any(String), commentary_source: 'template' });
+    expect(page.body.balls[0]).toMatchObject({
+      commentary: expect.any(String), commentary_source: 'template', commentary_model: null,
+    });
   });
   await pool.query('UPDATE balls SET commentary=NULL, commentary_source=NULL WHERE match_id=$1', [id]);
   const client = await connect();
@@ -95,10 +97,34 @@ it('sends the ball while the model is pending and publishes its stored line exac
   expect(client.commentary).toEqual([]);
   expect(generate).toHaveBeenCalledTimes(1);
   const fact = generate.mock.calls[0][2];
-  finish(fact);
+  finish({ text: fact, model: 'gemma-4-26b-a4b-it' });
   await vi.waitFor(() => expect(client.commentary).toEqual([messages.commentary(1, fact, 'llm')]));
   const page = await request(server).get('/api/matches/' + id + '/balls').expect(200);
-  expect(page.body.balls[0]).toMatchObject({ commentary: fact, commentary_source: 'llm' });
+  expect(page.body.balls[0]).toMatchObject({
+    commentary: fact, commentary_source: 'llm', commentary_model: 'gemma-4-26b-a4b-it',
+  });
+});
+
+it.each([
+  ['over', 1, 5, null],
+  ['first innings', 1, 119, null],
+  ['mid-over chase', 2, 2, 2],
+])('allows Flash-Lite on a two that ends the %s', async (_, innings, legal, target) => {
+  // The first delivery of cycle 55 is a two, ineligible on its own.
+  await pool.query(`
+    UPDATE matches SET cycle=55, innings=$2, legal_balls=$3, over_no=$3/6+1,
+      ball_in_over=$3%6, target=$4 WHERE id=$1`, [id, innings, legal, target]);
+  const client = await connect();
+  await vi.waitFor(() => expect(hasClients(id)).toBe(true));
+  const generate = vi.spyOn(ai, 'generate').mockImplementation(async (_, __, fact, options) =>
+    options.fallback ? { text: fact, model: 'gemini-3.5-flash-lite' } : null);
+  const { ball } = await tick(id);
+  expect(ball.batter_runs).toBe(2);
+  await vi.waitFor(() => expect(client.commentary).toHaveLength(1));
+  expect(generate).toHaveBeenCalledTimes(2);
+  const { rows } = await pool.query(
+    'SELECT commentary_source, commentary_model FROM balls WHERE match_id=$1', [id]);
+  expect(rows).toEqual([{ commentary_source: 'llm', commentary_model: 'gemini-3.5-flash-lite' }]);
 });
 
 it('scores a 14-run over once and publishes the same leaderboard as REST', async () => {

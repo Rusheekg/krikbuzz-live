@@ -142,7 +142,8 @@ export async function tick(matchId, { manual = false } = {}) {
     broadcast(matchId, messages.leaderboard(ball.cycle, over.rows), ball.seq);
   }
   if (result) broadcast(matchId, messages.matchEnd(ball.cycle, result), ball.seq);
-  enqueueCommentary({ ...ball, batter, bowler });
+  // scoreOver also closes a partial over on an innings or match end.
+  enqueueCommentary({ ...ball, batter, bowler, overEnded: Boolean(over) });
   return { ball, scoreboard, result };
 }
 
