@@ -8,8 +8,10 @@
   },
   "scripts": {
     "start": "node --import ./server/env.js server/index.js",
+    "build": "npm install --prefix client --include=dev && npm run build --prefix client",
     "db:migrate": "node --import ./server/env.js scripts/migrate.js",
-    "test": "node --import ./server/env.js node_modules/vitest/vitest.mjs run --no-file-parallelism"
+    "test": "node --import ./server/env.js node_modules/vitest/vitest.mjs run --no-file-parallelism",
+    "test:client": "npm test --prefix client"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

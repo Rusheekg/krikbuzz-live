@@ -1,4 +1,7 @@
 import express from 'express';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import helmet from 'helmet';
 import cors from 'cors';
 import { authRoutes, checkSecret } from './auth.js';
@@ -7,6 +10,8 @@ import { matchRoutes } from './routes/matches.js';
 import { predictionRoutes } from './routes/predictions.js';
 import { chatRoutes } from './routes/chat.js';
 import { askRoutes } from './routes/ask.js';
+
+const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../client/dist');
 
 export function createApp({ isAbusive } = {}) {
   checkSecret();
@@ -29,6 +34,13 @@ export function createApp({ isAbusive } = {}) {
   chatRoutes(matches, isAbusive);
   askRoutes(matches);
   app.use('/api/matches', matches);
+
+  // Unknown API paths stay JSON 404s; everything else is the single-page app.
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
+  if (existsSync(dist)) {
+    app.use(express.static(dist));
+    app.get(/^\/(?!ws(?:\/|$))/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+  }
 
   app.use((err, _req, res, _next) => {
     if (err.status === 404) return res.status(404).json({ error: 'Unknown match' });
