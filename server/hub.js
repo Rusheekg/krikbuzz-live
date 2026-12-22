@@ -5,6 +5,10 @@ import { requiredRate, runRate } from './score.js';
 
 const rooms = new Map();
 
+export function hasClients(matchId) {
+  return Boolean(rooms.get(matchId)?.size);
+}
+
 export const messages = {
   ball(row, batter, bowler, scoreboard) {
     const { cycle, innings, over_no, ball_in_over, batter_runs, extra_type, extra_runs,

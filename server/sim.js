@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { enqueueCommentary } from './commentary.js';
 import { pool, transaction } from './db.js';
 import { broadcast, messages } from './hub.js';
 import { scoreOver } from './predictions.js';
@@ -141,6 +142,7 @@ export async function tick(matchId, { manual = false } = {}) {
     broadcast(matchId, messages.leaderboard(ball.cycle, over.rows), ball.seq);
   }
   if (result) broadcast(matchId, messages.matchEnd(ball.cycle, result), ball.seq);
+  enqueueCommentary({ ...ball, batter, bowler });
   return { ball, scoreboard, result };
 }
 

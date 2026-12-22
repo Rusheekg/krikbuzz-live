@@ -5,8 +5,10 @@ import request from 'supertest';
 import WebSocket from 'ws';
 import './testSchema.js';
 import { createApp } from '../server/app.js';
+import * as ai from '../server/ai.js';
+import { recoverCommentary } from '../server/commentary.js';
 import { pool, transaction } from '../server/db.js';
-import { attachHub, broadcast, messages } from '../server/hub.js';
+import { attachHub, broadcast, hasClients, messages } from '../server/hub.js';
 import { scoreOver } from '../server/predictions.js';
 import { startSimulator, tick } from '../server/sim.js';
 
@@ -38,11 +40,16 @@ afterEach(async () => {
 async function connect(since = 0, options) {
   const socket = new WebSocket(url + '?matchId=' + id + '&since=' + since, options);
   const received = [];
-  socket.on('message', data => received.push(JSON.parse(data)));
+  const commentary = [];
+  socket.on('message', data => {
+    const event = JSON.parse(data);
+    if (event.type === 'commentary') commentary.push(event);
+    else received.push(event);
+  });
   const closed = once(socket, 'close');
   await once(socket, 'open');
   return {
-    socket, received, closed,
+    socket, received, commentary, closed,
     seqs: () => received.filter(m => m.type === 'ball').map(m => m.seq),
     wait: n => vi.waitFor(() => expect(received.length).toBeGreaterThanOrEqual(n),
       { interval: 10, timeout: 2000 }),
@@ -57,6 +64,42 @@ async function signup(name) {
   }).expect(201);
   return 'Bearer ' + body.token;
 }
+
+it('persists one line per ball before broadcasting, including recovery of unfinished rows', async () => {
+  await tick(id);
+  await vi.waitFor(async () => {
+    const page = await request(server).get('/api/matches/' + id + '/balls').expect(200);
+    expect(page.body.balls[0]).toMatchObject({ commentary: expect.any(String), commentary_source: 'template' });
+  });
+  await pool.query('UPDATE balls SET commentary=NULL, commentary_source=NULL WHERE match_id=$1', [id]);
+  const client = await connect();
+  await client.wait(1);
+  expect(hasClients(id)).toBe(true);
+  await recoverCommentary();
+  await tick(id);
+  await vi.waitFor(() => expect(client.commentary).toHaveLength(2));
+  const page = await request(server).get('/api/matches/' + id + '/balls').expect(200);
+  expect(client.commentary).toEqual(page.body.balls.map(b => messages.commentary(b.seq, b.commentary, 'template')));
+  await recoverCommentary();
+  expect(client.commentary).toHaveLength(2);
+});
+
+it('sends the ball while the model is pending and publishes its stored line exactly once', async () => {
+  const client = await connect();
+  await vi.waitFor(() => expect(hasClients(id)).toBe(true));
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const generate = vi.spyOn(ai, 'generate').mockReturnValue(pending);
+  await tick(id);
+  await client.wait(1);
+  expect(client.commentary).toEqual([]);
+  expect(generate).toHaveBeenCalledTimes(1);
+  const fact = generate.mock.calls[0][2];
+  finish(fact);
+  await vi.waitFor(() => expect(client.commentary).toEqual([messages.commentary(1, fact, 'llm')]));
+  const page = await request(server).get('/api/matches/' + id + '/balls').expect(200);
+  expect(page.body.balls[0]).toMatchObject({ commentary: fact, commentary_source: 'llm' });
+});
 
 it('scores a 14-run over once and publishes the same leaderboard as REST', async () => {
   // Cycle 55 opens with 2, 6, 3, 0, 2, a wide and a wicket.
@@ -179,10 +222,12 @@ it('rolls back scoring and publishes no ball or scoring events when COMMIT fails
   vi.restoreAllMocks();
   const { rows } = await pool.query('SELECT status, points FROM predictions WHERE match_id=$1', [id]);
   expect(rows).toEqual([{ status: 'locked', points: null }]);
-  const marker = messages.commentary(5, 'Still five balls', 'template');
+  const marker = messages.chat(1, 'Fan', 'Still five balls', new Date().toISOString());
   broadcast(id, marker);
   await client.wait(6);
   expect(client.received.slice(5)).toEqual([marker]);
+  await vi.waitFor(() => expect(client.commentary).toHaveLength(5));
+  expect(client.commentary.every(m => m.seq <= 5)).toBe(true);
 });
 
 it('reports a hole in stored history before sending any later ball', async () => {
@@ -228,10 +273,11 @@ it('holds a later commit and all its events until the preceding ball is delivere
   broadcast(id, { ...first, seq: 2 });
   broadcast(id, { ...first, seq: 3 });
   broadcast(id, messages.commentary(3, 'Tie', 'template'));
-  await client.wait(7);
+  await client.wait(6);
   expect(client.seqs()).toEqual([1, 2, 3]);
-  expect(client.received.slice(3)).toEqual([over, board, end,
-    { type: 'commentary', seq: 3, text: 'Tie', source: 'template' }]);
+  expect(client.received.slice(3)).toEqual([over, board, end]);
+  await vi.waitFor(() => expect(client.commentary).toContainEqual(
+    { type: 'commentary', seq: 3, text: 'Tie', source: 'template' }));
 });
 
 it('sends match_end after the final ball and replays the historical chase scoreboard', async () => {

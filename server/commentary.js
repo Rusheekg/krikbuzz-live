@@ -1,0 +1,96 @@
+import { pool } from './db.js';
+import { rephrase } from './grounding.js';
+import { broadcast, hasClients, messages } from './hub.js';
+
+function delivery({ seq, batter, bowler, is_wicket, extra_type, extra_runs, batter_runs }) {
+  function choose(vocabulary, ...lines) {
+    return { fact: lines[Number(seq) % lines.length], vocabulary };
+  }
+  if (is_wicket) return choose('wicket dismisses dismissed out gets removes falls takes strikes gone',
+    `${bowler} dismisses ${batter}!`, `${batter} is out to ${bowler}!`,
+    `Wicket for ${bowler}! ${batter} is gone.`);
+  if (extra_type) {
+    const type = { wide: 'wide', noball: 'no ball', bye: 'bye', legbye: 'leg bye' }[extra_type];
+    const runs = `${extra_runs} extra run${extra_runs === 1 ? '' : 's'}`;
+    return choose('concedes bowls delivers sends gives away adds called ruled goes down as costing costs',
+      `${bowler} bowls a ${type}, ${runs}.`, `${runs} as ${bowler} delivers a ${type}.`,
+      `A ${type} from ${bowler} adds ${runs}.`);
+  }
+  if (!batter_runs) return choose('dot ball delivery no run runs keeps quiet scores bowls faces holds scoreless',
+    `Dot ball from ${bowler} to ${batter}.`, `${bowler} keeps ${batter} quiet. No run.`,
+    `${batter} faces ${bowler} for no run.`);
+  const runs = `${batter_runs} run${batter_runs === 1 ? '' : 's'}`;
+  const scoring = 'off takes gets adds earns scores picks up collects makes finds hits';
+  if (batter_runs === 4 || batter_runs === 6) {
+    const shot = batter_runs === 4 ? 'finds the boundary' : 'clears the ropes';
+    return choose(scoring + ' boundary ropes smashes strikes',
+      `${batter} ${shot} for ${runs} off ${bowler}!`,
+      `${runs} off ${bowler} as ${batter} ${shot}!`,
+      `${batter} hits ${runs} off ${bowler}!`);
+  }
+  return choose(scoring, `${batter} takes ${runs} off ${bowler}.`,
+    `${runs} for ${batter} off ${bowler}.`, `${batter} picks up ${runs} from ${bowler}.`);
+}
+
+export function template(ball) {
+  return delivery(ball).fact;
+}
+
+async function storeLine(ball, text, source) {
+  const { match_id, seq } = ball;
+  const { rowCount } = await pool.query(`
+    UPDATE balls SET commentary=$3, commentary_source=$4
+    WHERE match_id=$1 AND seq=$2 AND commentary IS NULL`, [match_id, seq, text, source]);
+  if (rowCount) broadcast(match_id, messages.commentary(Number(seq), text, source), Number(seq));
+}
+
+export function createCommentaryQueue({ connected = hasClients, write = storeLine, llm } = {}) {
+  const waiting = [];
+  let active = 0;
+
+  async function run(ball) {
+    const { fact, vocabulary } = delivery(ball);
+    const names = ball.extra_type ? [ball.bowler] : [ball.batter, ball.bowler];
+    const line = connected(ball.match_id) && await rephrase('commentary', fact, names, vocabulary, llm);
+    await write(ball, line || fact, line ? 'llm' : 'template');
+  }
+
+  function failed() {
+    console.error('Commentary storage failed');
+  }
+
+  function start(ball) {
+    active++;
+    run(ball).catch(failed).finally(() => {
+      active--;
+      if (waiting.length) start(waiting.shift());
+    });
+  }
+
+  return ball => {
+    if (!connected(ball.match_id) || waiting.length >= 200) {
+      write(ball, template(ball), 'template').catch(failed);
+    } else if (active < 2) start(ball);
+    else waiting.push(ball);
+  };
+}
+
+export const enqueueCommentary = createCommentaryQueue();
+
+// Finish deliveries left between COMMIT and the asynchronous write on restart.
+// Snapshot the upper bound before accepting new deliveries.
+export async function recoverCommentary() {
+  const { rows: [{ last }] } = await pool.query('SELECT max(id) AS last FROM balls');
+  let after = 0;
+  while (last) {
+    const { rows } = await pool.query(`
+      SELECT b.*, batter.name AS batter, bowler.name AS bowler
+      FROM balls b JOIN players batter ON batter.id=b.batter_id
+      JOIN players bowler ON bowler.id=b.bowler_id
+      WHERE b.id>$1 AND b.id<=$2 AND b.commentary IS NULL
+      ORDER BY b.id LIMIT 200`, [after, last]);
+    if (!rows.length) break;
+    for (const ball of rows) await storeLine(ball, template(ball), 'template');
+    after = rows.at(-1).id;
+  }
+}

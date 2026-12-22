@@ -1,0 +1,100 @@
+import { pool } from './db.js';
+import { rephrase } from './grounding.js';
+import { leaderboard } from './predictions.js';
+import { oversString, requiredRate, runRate } from './score.js';
+
+const intents = {
+  top_scorer: /^(?:(?:who is |name )?(?:the )?(?:top|highest)(?: run)? scorer|who (?:has )?scored (?:the )?most runs|who has (?:the )?most runs)$/,
+  top_wicket_taker: /^(?:(?:who is |name )?(?:the )?(?:top|leading|highest) wicket taker|who (?:has )?(?:taken |took )?(?:the )?most wickets)$/,
+  current_score: /^(?:what is )?(?:the )?(?:current |live )?score$/,
+  run_rate: /^(?:what is )?(?:the )?(?:(?:current )?run rate|crr)$/,
+  overs_bowled: /^(?:overs bowled|how many overs(?: (?:have been |are )?(?:bowled|completed|played))?)$/,
+  required_run_rate: /^(?:what is )?(?:the )?(?:required (?:run )?rate|rrr)$/,
+  last_over_runs: /^(?:last over runs|(?:how many )?runs (?:were )?(?:scored )?(?:in |from |off )?(?:the )?(?:last|previous) over)$/,
+  leaderboard_leader: /^(?:leaderboard leader|who (?:leads|tops|is leading|is (?:on top of|at the top of|first on)) (?:the )?leaderboard|who is (?:the )?leaderboard leader)$/,
+  who_is_batting: /^(?:who is (?:currently )?(?:batting|at the crease)|who are (?:the )?(?:current )?(?:batters|batsmen)|current batters)$/,
+};
+
+export function matchIntent(question) {
+  const normalized = question.toLowerCase().replace(/['’]s\b/g, ' is').replace(/[-_]/g, ' ')
+    .replace(/[?!.]+$/, '').trim().replace(/\s+/g, ' ')
+    .replace(/^(?:please |tell me )/, '').replace(/ (?:right now|now|so far|in this match|please)$/, '');
+  return Object.keys(intents).find(key => intents[key].test(normalized));
+}
+
+function fact(text, vocabulary, ...names) {
+  return { text, vocabulary, names };
+}
+
+async function leader(matchId, wickets) {
+  const { rows: [row] } = await pool.query(`
+    SELECT p.name, ${wickets ? 'count(*)' : 'sum(b.batter_runs)'}::int AS total
+    FROM balls b JOIN matches m ON m.id=b.match_id AND m.cycle=b.cycle
+    JOIN players p ON p.id=${wickets ? 'b.bowler_id' : 'b.batter_id'}
+    WHERE m.id=$1 ${wickets ? 'AND b.is_wicket' : ''}
+    GROUP BY p.id ORDER BY total DESC, p.name, p.id LIMIT 1`, [matchId]);
+  if (!row) return fact(wickets ? 'No wickets yet.' : 'No deliveries yet.');
+  const { name, total } = row;
+  const unit = (wickets ? 'wicket' : 'run') + (total === 1 ? '' : 's');
+  const title = wickets ? 'top wicket taker' : 'top scorer';
+  return fact(`${name} is the ${title} with ${total} ${unit}.`,
+    wickets ? 'leading taken leads most taking' : 'leading scored leads most highest scoring', name);
+}
+
+async function lastOver(matchId) {
+  // A completed innings also closes its final partial over.
+  const { rows: [over] } = await pool.query(`
+    SELECT sum(b.batter_runs + b.extra_runs)::int AS runs
+    FROM balls b JOIN matches m ON m.id=b.match_id AND m.cycle=b.cycle
+    WHERE m.id=$1
+    GROUP BY m.id, b.innings, b.over_no
+    HAVING b.innings<m.innings OR m.status='intermission' OR count(*) FILTER (WHERE b.legal)=6
+    ORDER BY b.innings DESC, b.over_no DESC LIMIT 1`, [matchId]);
+  if (!over) return fact('No over has finished yet.');
+  return fact(`The last over yielded ${over.runs} run${over.runs === 1 ? '' : 's'}.`,
+    'previous scored came off produced brought were was');
+}
+
+async function compute(matchId, intent) {
+  if (intent === 'top_scorer' || intent === 'top_wicket_taker') {
+    return leader(matchId, intent === 'top_wicket_taker');
+  }
+  if (intent === 'last_over_runs') return lastOver(matchId);
+  if (intent === 'leaderboard_leader') {
+    const [top] = await leaderboard(pool, matchId);
+    if (!top) return fact('The leaderboard is empty.');
+    return fact(`${top.name} leads the leaderboard with ${top.points} points.`,
+      'tops leading first top leader', top.name);
+  }
+
+  const { rows: [m] } = await pool.query(`
+    SELECT m.status, m.runs, m.wickets, m.legal_balls, m.target,
+      s.name AS striker, n.name AS partner
+    FROM matches m
+    JOIN players s ON s.id=m.striker_id JOIN players n ON n.id=m.non_striker_id
+    WHERE m.id=$1`, [matchId]);
+  switch (intent) {
+    case 'current_score':
+      return fact(`The current score is ${m.runs}/${m.wickets}.`, 'stands sits');
+    case 'run_rate':
+      return fact(`The run rate is ${runRate(m.runs, m.legal_balls).toFixed(2)}.`, 'current runs per over stands');
+    case 'overs_bowled':
+      return fact(`${oversString(m.legal_balls)} overs have been bowled.`, 'so far played completed');
+    case 'required_run_rate': {
+      const rate = requiredRate(m.target, m.runs, m.legal_balls);
+      if (rate == null || m.status === 'intermission') return fact('There is no active chase.');
+      return fact(`The required run rate is ${rate.toFixed(2)}.`, 'need needed runs per over stands');
+    }
+    case 'who_is_batting':
+      if (m.status === 'intermission') return fact('Nobody is batting during intermission.');
+      return fact(`${m.striker} and ${m.partner} are batting.`, 'crease batters', m.striker, m.partner);
+  }
+}
+
+export async function answerQuestion(matchId, question, llm) {
+  const intent = matchIntent(question);
+  if (!intent) return { answer: "I can't answer that from the match data.", grounded: false };
+  const { text, names, vocabulary } = await compute(matchId, intent);
+  const line = vocabulary && await rephrase('ask', text, names, vocabulary, llm);
+  return { answer: line || text, grounded: true };
+}

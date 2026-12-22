@@ -17,7 +17,7 @@ A real-time cricket match centre with AI.
 - WebSocket hub that fans every ball out to every connected fan within 1 second, with replay on reconnect.
 - Ball simulator that runs an always-live demo match (id `demo`), one ball every 3 seconds, in two-innings T20 cycles that never stop.
 - Persistent storage: users, players, matches, balls, predictions, chat.
-- LLM for commentary (with a deterministic fallback) and phrasing Ask answers (computed in code). P6 adds LLM chat moderation.
+- LLM for commentary, phrasing SQL-backed Ask answers and classifying chat after the blocklist. All three work without a provider.
 
 ---
 
@@ -39,7 +39,7 @@ A real-time cricket match centre with AI.
 | Load test | Node script with `ws`, 50 clients | `scripts/loadtest.js`, no extra install |
 | Security | Helmet, CORS allowlist, JSON body limit, JWT expiry, gitleaks for secret-history scan | |
 | CI | GitHub Actions: install, lint, test on every push | |
-| LLM | Groq or Gemini free tier, behind one wrapper (`server/ai.js`) | Provider chosen by env var; deterministic fallback always present |
+| LLM | Google Gemini API, behind one wrapper (`server/ai.js`) | Gemma 4 26B A4B with minimal thinking and deterministic fallback |
 | Hosting | Railway: always-on web service plus Railway PostgreSQL | Backup: Render paid tier. Never Render free for the final link |
 | Live check | Incognito window and curl | Run before submit |
 
@@ -71,8 +71,8 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 │  simulator ── one tx per ball: lock match row, insert ball,      │
 │     │          update match state, commit                        │
 │     ├──► hub.broadcast(ball)           (after commit)            │
-│     └──► commentary queue ──► ai.js worker                       │
-│                                 ├─ LLM (timeout 2s, concurrency 2)│
+│     └──► commentary queue ──► commentary.js worker               │
+│                                 ├─ ai.js (timeout by env, 2 calls)│
 │                                 ├─ quota guard (daily counter)   │
 │                                 └─ fallback template on any miss │
 │                                                                  │
@@ -92,11 +92,11 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 
 1. **Simulator tick (every 3 s).** In one transaction: lock the `matches` row (`SELECT ... FOR UPDATE`), compute the next delivery from match state, insert the `balls` row with `seq = next_seq`, update the match state (score snapshot, over, wickets, target, `next_seq + 1`), commit. Only after commit, call `hub.broadcast`, which sends the ball and the new scoreboard. Only after commit, queue commentary.
 2. **Restart recovery.** On boot, load each `matches` row (cycle, innings, over, wickets, target, `next_seq`, striker, non-striker and bowler) and resume. `seq` never resets.
-3. **Commentary (async).** Each ball goes into a bounded in-memory queue (max 200). The worker calls the LLM with a 2 s timeout and concurrency 2. If the call fails, times out, is over quota, or the queue is full, it uses the deterministic template built from ball data. Either way it writes `commentary` and `commentary_source` (`llm` or `template`) to the ball row and broadcasts `{"type":"commentary"}`. The live feed never waits on it.
+3. **Commentary (async).** After commit and ball broadcast, two workers handle up to 200 waiting balls without delaying the feed. Attempt at most 20 commentary requests per rolling minute across matches, only with a client in the match room. Use varied deterministic ball templates if nobody is watching, the queue is full, a limit or pause applies, the provider is off, fails or times out, or grounding fails. Write exactly one `commentary` line and `commentary_source` (`llm` or `template`) per ball, then broadcast `commentary` with that seq. On startup, fill missing lines with templates without replacing existing lines.
 4. **Reconnect.** Client connects with `since=<last seq>`. Server validates params, subscribes to the room and buffers live messages, replays `balls WHERE seq > since ORDER BY seq LIMIT 1000`, then flushes the buffer skipping any `seq` already sent. If more than 1000 are missing, the server sends `{"type":"replay_truncated","next_since":N}` and the client calls the REST balls endpoint to page through the rest.
 5. **Over completes.** In the transaction that stores the sixth legal ball or the delivery ending the innings, mark only the over's `locked` predictions `scored`. Set `actual_runs`, `points` and `scored_at`. At innings end also settle predictions for overs that never started. After commit broadcast `over_scored` for the played over and `leaderboard`.
 6. **Prediction request.** One transaction: lock the match row, check the target over has not started and the cycle matches, insert with status `open`. The unique key `(match_id, cycle, user_id, innings, over_no)` is the final guard against double predictions.
-7. **Chat.** Auth (fan or admin), then rate limit (5 messages per 10 s per user per match), then async moderation. Phase 4 uses a whole-word blocklist for English and common Hindi abuse. P6 adds LLM moderation. Abuse returns 422 without storage or broadcast. Success inserts and broadcasts `chat`.
+7. **Chat.** Auth (fan or admin), then rate limit (5 messages per 10 s per user per match), then async moderation. Immediately reject whole-word English or common Hindi blocklist matches. Otherwise request LLM classification. If unavailable, invalid or failed, the blocklist result stands. Abuse returns 422 without storage or broadcast. Success inserts and broadcasts `chat`.
 8. **Ask.** Intent matcher maps the question to a supported intent. Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. Unsupported questions get a refusal.
 9. **Heartbeat.** Server pings every 15 s and terminates sockets with no pong by the next interval. Dead sockets are removed from the room on close.
 
@@ -123,9 +123,11 @@ krikbuzz-live/
 │   ├── sim.js              # simulator + match state
 │   ├── score.js            # PURE: legal balls, overs, run rate, buckets, points
 │   ├── hub.js              # WebSocket rooms, replay, heartbeat
-│   ├── ai.js               # LLM wrapper, commentary worker, quota guard
+│   ├── ai.js               # Gemini wrapper, quota guard, timeout and pause
+│   ├── commentary.js       # post-commit workers and templates
+│   ├── grounding.js        # shared name, number and vocabulary checks
 │   ├── ask.js              # intents, SQL, computed answers, checks
-│   ├── moderation.js       # async blocklist, LLM classification in P6
+│   ├── moderation.js       # blocklist then LLM classification
 │   └── ratelimit.js
 ├── client/                 # React + Vite
 ├── tests/                  # contract, unit, ws, ask grounding
@@ -208,6 +210,31 @@ Indexes:
 - **Simulator delivery mix:** weighted runs (0 to 6), occasional wide or no-ball (not legal), wicket roughly 5% of balls. Deterministic seed per cycle so a restart resumes exactly.
 - **Demo players:** fictional names only. Do not use real player names or real-team data.
 
+### 5.1 AI settings and grounding
+
+- `LLM_PROVIDER=google` or `gemini` selects Google's [Gemma on the Gemini API](https://gemma.ai/deployment/gemini-api/). `none` disables calls. Set `LLM_MODEL=gemma-4-26b-a4b-it` and supply `LLM_API_KEY` privately. Use the API key header, minimal thinking, short output and no reasoning text. Never log the key.
+- `LLM_TIMEOUT_MS` sets the deadline per call (default 2000). Any HTTP 429 or 5xx pauses all three uses for 60 seconds.
+- `LLM_DAILY_BUDGET_REQUESTS` caps total attempts per UTC day in `ai_usage`. Count attempts before sending, including failures and timeouts. Reserve the last 500 for Ask and moderation together. A missing or nonpositive cap disables calls.
+- The model only rephrases a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Fall back to the corresponding template. Unsupported questions never go to the provider.
+
+### 5.2 Ask intents
+
+Only these intents are supported. Use SQL for the requested match's current cycle. Report unavailable data explicitly when a supported statistic has no result.
+
+| Intent | Facts |
+|---|---|
+| `top_scorer` | Most batter runs across both innings, excluding extras |
+| `top_wicket_taker` | Most wicket deliveries by a bowler across both innings |
+| `current_score` | Runs/wickets in the current innings |
+| `run_rate` | Current innings runs per over to two decimal places |
+| `overs_bowled` | Current innings legal balls as overs.balls |
+| `required_run_rate` | Runs per over needed in an active chase, to two decimal places |
+| `last_over_runs` | Most recently finished over, including extras and any innings-ending partial over |
+| `leaderboard_leader` | First row of the current leaderboard |
+| `who_is_batting` | Striker and non-striker while live |
+
+Break ties by name. The LLM receives only the computed fact for phrasing.
+
 ---
 
 ## 6. API contract
@@ -233,6 +260,8 @@ Signup always creates a `fan` and ignores any supplied role. The seed creates on
 During intermission, simulate returns 409 `{"error":"intermission"}`.
 
 `simulate` behaviour: generates one delivery immediately through the same transaction as the background simulator, broadcasts it, and returns it. The background simulator keeps running. Documented in README and ARCHITECTURE.md.
+
+GET balls includes nullable `commentary` and `commentary_source` on each ball. Both are null while the async write is pending. Once stored, the source is `llm` or `template`.
 
 Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the match data.","grounded":false}`.
 
@@ -302,8 +331,8 @@ Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the ma
 | 2. Auth and contract | Wed 23 | Signup, login, roles, all REST routes, status-code tests | Contract suite green |
 | 3. Realtime | Thu 24 | Hub rooms, replay, buffered dedupe, heartbeat, dead-socket cleanup, `replay_truncated` | Two tabs in sync; a tab closed for 30 s catches up in order |
 | 4. Predictions, leaderboard, chat | Thu 24 to Fri 25 | Predictions lock and scoring, idempotent over scoring, leaderboard message, chat with rate limit and moderation | Race test passes; 6th message in 10 s gets 429 |
-| 5. AI | Fri 25 | Commentary queue and fallback, quota guard, Ask intents and SQL, grounding check, refusal | Top-scorer answer matches DB; off-topic question refused |
-| 6. Frontend | Thu 24 to Sat 26 (parallel, Claude Code) | Scoreboard, feed, predictions, leaderboard, chat, Ask; states; accessibility. Add LLM chat moderation in P6. | Full flow on a phone viewport in a fresh browser |
+| 5. AI | Fri 25 | Commentary queue and fallback, quota guard, Ask intents and SQL, grounding check, refusal, LLM chat moderation | Top-scorer answer matches DB, off-topic question refused, blocklist works offline |
+| 6. Frontend | Thu 24 to Sat 26 (parallel, Claude Code) | Scoreboard, feed, predictions, leaderboard, chat, Ask, states and accessibility | Full flow on a phone viewport in a fresh browser |
 | 7. Hardening and docs | Fri 25 to Sat 26 morning | Load test (50 clients), CI green, gitleaks, README (setup, test logins, status, AI usage log), ARCHITECTURE.md, Railway and Render backup check | Load test passes on the live URL; CI green |
 | 8. Freeze and submit | Fri 25 midnight IST freeze; submit Sat 26 by early afternoon | Incognito check, uptime check, form filled, submit with buffer | Submitted before 26 Dec evening |
 
@@ -357,6 +386,5 @@ gh repo create krikbuzz-live --public --source=. --remote=origin --push
 
 ## 13. Open decisions (only these remain)
 
-1. LLM provider: Groq or Gemini. The wrapper is the same either way.
-2. Repo name and account: the proposed name is `krikbuzz-live` under your personal GitHub account.
-3. Workflow split and bonus scoring: unchanged from v1, pending your confirmation.
+1. Repo name and account: the proposed name is `krikbuzz-live` under your personal GitHub account.
+2. Workflow split and bonus scoring: unchanged from v1, pending your confirmation.
