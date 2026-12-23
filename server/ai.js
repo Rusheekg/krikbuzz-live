@@ -1,4 +1,3 @@
-import { setTimeout as sleep } from 'node:timers/promises';
 import { pool } from './db.js';
 
 const minute = 60_000;
@@ -21,7 +20,7 @@ function retryAfter(response) {
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : minute;
 }
 
-function modelGate(model, rpm, budget, reserved = 0, commentaryRpm = rpm) {
+function modelGate(model, rpm, budget, reserved = 0, commentaryRpm) {
   const starts = [];
   let failures = 0;
   let openUntil = 0;
@@ -34,7 +33,7 @@ function modelGate(model, rpm, budget, reserved = 0, commentaryRpm = rpm) {
     if (probing || now < openUntil) return 'skipped';
     while (starts.length && starts[0].time <= now - minute) starts.shift();
     if (!Number.isSafeInteger(rpm) || starts.length >= rpm) return 'rpm';
-    if (commentary) {
+    if (commentary && commentaryRpm !== undefined) {
       const used = starts.filter(start => start.commentary).length;
       // Leave headroom for a burst of wickets and boundaries.
       const cap = priority ? commentaryRpm : Math.floor(commentaryRpm * 0.75);
@@ -47,7 +46,7 @@ function modelGate(model, rpm, budget, reserved = 0, commentaryRpm = rpm) {
     if (!model || !canAttempt()) return 'skipped';
     if (!Number.isSafeInteger(budget) || !Number.isSafeInteger(limit) ||
         limit <= 0 || limit > budget) return 'budget';
-    if (commentary && !priority) limit -= Math.ceil(limit / 4);
+    if (commentary && commentaryRpm !== undefined && !priority) limit -= Math.ceil(limit / 4);
     if (!limit) return 'budget';
     const reason = blocked(commentary, priority);
     if (reason) return reason;
@@ -79,7 +78,7 @@ function modelGate(model, rpm, budget, reserved = 0, commentaryRpm = rpm) {
     }
   }
 
-  return { model, admit, finish, blocked };
+  return { model, admit, finish };
 }
 
 async function readLine(response) {
@@ -91,20 +90,23 @@ async function readLine(response) {
   return line;
 }
 
-export function createLLM(env = process.env, request = fetch, delay = sleep) {
+export function createLLM(env = process.env, request = fetch) {
   const { LLM_PROVIDER, LLM_API_KEY } = env;
   const enabled = ['google', 'gemini'].includes(LLM_PROVIDER) && LLM_API_KEY;
-  const primary = modelGate(env.LLM_MODEL ?? 'gemma-4-26b-a4b-it',
-    Number(env.LLM_RPM), Number(env.LLM_DAILY_BUDGET_REQUESTS));
-  const rpm = Number(env.LLM_SECONDARY_RPM);
+  const rpm = Math.min(24, Number(env.LLM_RPM));
+  const budget = Math.min(10000, Number(env.LLM_DAILY_BUDGET_REQUESTS));
+  const primary = modelGate(env.LLM_MODEL ?? 'gemma-4-26b-a4b-it', rpm, budget);
+  const backup = modelGate('gemma-4-31b-it', rpm, budget);
+  const flashRpm = Math.min(12, Number(env.LLM_SECONDARY_RPM));
   const secondary = modelGate(env.LLM_SECONDARY_MODEL ?? 'gemini-3.5-flash-lite',
-    rpm, Number(env.LLM_SECONDARY_DAILY_BUDGET), Number(env.LLM_SECONDARY_RESERVED), Math.floor(rpm / 2));
+    flashRpm, Math.min(450, Number(env.LLM_SECONDARY_DAILY_BUDGET)),
+    Number(env.LLM_SECONDARY_RESERVED), Math.floor(flashRpm / 2));
 
   return async function generate(kind, instruction, data, {
-    fallback = false, canAttempt = () => true, priority = true, onMiss, expires = Infinity,
+    route = 'primary', canAttempt = () => true, priority = true, onMiss, expires = Infinity,
   } = {}) {
     const commentary = kind === 'commentary';
-    const gate = commentary && !fallback ? primary : secondary;
+    const gate = !commentary || route === 'flash' ? secondary : route === 'backup' ? backup : primary;
     const timeout = kind === 'moderation' ? 2000 : Number(env.LLM_TIMEOUT_MS ?? 2000);
     const miss = reason => {
       onMiss?.(gate.model, reason);
@@ -123,37 +125,29 @@ export function createLLM(env = process.env, request = fetch, delay = sleep) {
       },
     });
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let permit;
-      try {
-        permit = await gate.admit(commentary, priority, canAttempt);
-      } catch {
-        return miss('skipped'); // Never send an unmetered request on a database error.
-      }
-      if (typeof permit === 'string') return miss(permit);
-      let response, text;
-      try {
-        // Keep time for Flash-Lite if a slow primary retry would use up
-        // the entire ten-second freshness window on a key delivery.
-        const spare = commentary && priority && !fallback ? Math.min(3000, timeout) : 0;
-        const remaining = expires - Date.now();
-        const duration = Math.min(timeout, Math.max(remaining - spare, remaining / 2));
-        const signal = AbortSignal.timeout(Math.max(1, Math.floor(duration)));
-        response = await request(url, { method: 'POST', body, headers, signal });
-        text = await readLine(response);
-      } catch (error) {
-        // Provider errors can contain credentials or untrusted response text.
-        return miss(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'provider');
-      } finally {
-        gate.finish(Boolean(text), response, permit.probe);
-      }
-      if (text) return { text, model: gate.model };
-      miss(response.ok ? 'validation' : String(response.status));
-      if (gate !== primary || response.status !== 503 || attempt || !canAttempt()) return null;
-      const reason = gate.blocked(true, priority);
-      if (reason) return miss(reason);
-      await delay(300 + Math.floor(Math.random() * 501));
+    let permit;
+    try {
+      permit = await gate.admit(commentary, priority, canAttempt);
+    } catch {
+      return miss('skipped'); // Never send an unmetered request on a database error.
     }
+    if (typeof permit === 'string') return miss(permit);
+    let response, text;
+    try {
+      const spare = commentary && priority && gate !== secondary ? Math.min(3000, timeout) : 0;
+      const remaining = expires - Date.now();
+      const duration = Math.min(timeout, Math.max(remaining - spare, remaining / 2));
+      const signal = AbortSignal.timeout(Math.max(1, Math.floor(duration)));
+      response = await request(url, { method: 'POST', body, headers, signal });
+      text = await readLine(response);
+    } catch (error) {
+      // Provider errors can contain credentials or untrusted response text.
+      return miss(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'provider');
+    } finally {
+      gate.finish(Boolean(text), response, permit.probe);
+    }
+    if (text) return { text, model: gate.model };
+    miss(response.ok ? 'validation' : String(response.status));
     return null;
   };
 }

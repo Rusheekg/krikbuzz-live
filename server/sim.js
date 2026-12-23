@@ -154,12 +154,12 @@ export async function tick(matchId, { manual = false } = {}) {
   return { ball, scoreboard, result };
 }
 
-export function startSimulator(matchId, intervalMs = 3000) {
+export function startSimulator(matchId, intervalMs = 2800) {
   let timer;
   let stopped = false;
 
-  async function schedule(checkBreak) {
-    let delay = intervalMs;
+  async function schedule(checkBreak, elapsed = 0) {
+    let delay = elapsed < intervalMs ? intervalMs - elapsed : intervalMs;
     if (checkBreak) {
       const { rows: [pause] } = await pool.query(`
         SELECT EXTRACT(EPOCH FROM (${resumeAt} - clock_timestamp())) * 1000 AS remaining
@@ -174,9 +174,10 @@ export function startSimulator(matchId, intervalMs = 3000) {
   }
 
   async function run() {
+    const started = performance.now();
     try {
       const outcome = await tick(matchId);
-      await schedule(!outcome || outcome.result);
+      await schedule(!outcome || outcome.result, performance.now() - started);
     } catch (error) {
       console.error('Simulator tick failed', error);
       await schedule(false);

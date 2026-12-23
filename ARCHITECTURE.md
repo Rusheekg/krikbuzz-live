@@ -14,7 +14,7 @@ flowchart TB
   subgraph Node["One Node process"]
     API["Express routes: auth, matches, predictions, chat, ask, simulate"]
     Hub["hub.js: rooms, replay, buffer, dedupe, 15s heartbeat"]
-    Sim["sim.js: tick every 3s, one transaction per ball"]
+    Sim["sim.js: tick every 2.8s, one transaction per ball"]
     Score["score.js: pure rules, no DB or network"]
     Comm["commentary.js: 2 workers, 200 waiting"]
     Ground["grounding.js: name, number, vocabulary checks"]
@@ -109,13 +109,13 @@ What this does not prove: it checks names, numbers, order and vocabulary, not me
 
 `enqueueCommentary` (`createCommentaryQueue()` in `server/commentary.js`) runs after commit, so the feed is never delayed by AI.
 
-- **Queue:** two workers and up to 200 waiting balls. Beyond that, or with nobody connected to the match, the ball gets a template immediately. On startup `recoverCommentary()` fills any ball left without a line with a template and never overwrites an existing line.
+- **Queue:** four workers and up to 200 waiting balls. Beyond that, or with nobody connected to the match, the ball gets a template immediately. On startup `recoverCommentary()` fills any ball left without a line with a template and never overwrites an existing line.
 - **Freshness:** a model request starts only while someone is connected and the ball is under 10 seconds old. Late results are discarded and the template is used.
-- **Primary:** Gemma (`LLM_MODEL`). On HTTP 503 it retries once after 300 to 800 ms of random jitter, rechecking freshness, room, breaker and limits.
+- **Gemma:** try 26B (`LLM_MODEL`) first, then 31B for any miss, including HTTP 503. Recheck freshness, room, breaker and limits before each call. Each model has its own `LLM_RPM` and `LLM_DAILY_BUDGET_REQUESTS` counters.
 - **Flash-Lite fallback (`LLM_SECONDARY_MODEL`):** tried once, and only for a wicket, a four, a six, a batter reaching or passing 50 or 100, or a ball that ends an innings or match (`highlight()`). Every other Gemma miss uses a template.
 - **Template:** `template()` picks one of five lines by `seq`, so the fallback text varies.
-- **Priority share:** the last quarter of each model's commentary per-minute and daily allowance is kept for wickets, fours and sixes. Flash-Lite also keeps `LLM_SECONDARY_RESERVED` daily calls for Ask and moderation.
-- **Limits** (`server/ai.js`): every attempt, including retries, is counted in `ai_usage` before it is sent. The per-minute window is in process memory. Each model has its own breaker: five consecutive failures open it for 30 s, then one trial request is allowed. An HTTP 429 pauses only that model for `Retry-After`, default 60 s.
+- **Priority share:** the last quarter of Flash-Lite's commentary per-minute and daily allowance is kept for wickets, fours and sixes. Flash-Lite also keeps `LLM_SECONDARY_RESERVED` daily calls for Ask and moderation.
+- **Limits** (`server/ai.js`): every attempt, including failures and timeouts, is counted in `ai_usage` before it is sent. The per-minute window is in process memory. Each model has its own breaker: five consecutive failures open it for 30 s, then one trial request is allowed. An HTTP 429 pauses only that model for `Retry-After`, default 60 s.
 - **Stored result:** exactly one line per ball with `commentary_source` (`llm` or `template`) and `commentary_model` (null for templates). The write only succeeds while `commentary IS NULL`, so a ball gets one line.
 - **Logging:** misses are counted by model and reason. The first of each pair per minute is logged, plus a summary after each active minute. Prompts, responses and keys are not logged.
 
@@ -127,7 +127,7 @@ On 23 Dec, Gemma often returned 503 or timed out, so templates and Flash-Lite co
 |---|---|---|
 | One process, in-memory hub | Simple, and replay from the database makes reconnects safe. | No horizontal scaling. Rooms, rate-limit counters, the AI per-minute window and breakers are per process. |
 | Broadcast only after commit | A fan can never see a ball that was rolled back. | A crash between `COMMIT` and broadcast loses the live push. Replay on reconnect heals it. |
-| Seq from a locked `matches` row | Gap-free, ordered, restart-safe. | Writes for one match are serialized. That is fine at one ball per 3 s. |
+| Seq from a locked `matches` row | Gap-free, ordered, restart-safe. | Writes for one match are serialized. That is fine at one ball per 2.8 s. |
 | Ball outcome from a hash of `cycle:next_seq` | A restart resumes exactly. | The demo is deterministic, not random. |
 | Scoring inside the ball's transaction | Idempotent. Predictions and the ball move together. | The ball transaction does a little more work at over end. |
 | Template fallback for all AI | Works with the provider off. | Many lines are templates when the provider fails. |
@@ -140,11 +140,11 @@ On 23 Dec, Gemma often returned 503 or timed out, so templates and Flash-Lite co
 
 **This is reasoning from reading the code. It has not been tested.** The only load test is 50 WebSocket clients (see the README).
 
-1. **Database reads from the client's `/state` refetch.** `useMatchState` calls `GET /state` after every `ball` message. At one ball per 3 s, 100,000 fans would send roughly 33,000 requests per second, each running a query with several sub-selects. The default `pg` pool holds 10 connections. I expect this to fail before the sockets do. Fix: send the batters and bowler in the `ball` message or cache `/state` for a few seconds per match.
+1. **Database reads from the client's `/state` refetch.** `useMatchState` calls `GET /state` after every `ball` message. At one ball per 2.8 s, 100,000 fans would send roughly 36,000 requests per second, each running a query with several sub-selects. The default `pg` pool holds 10 connections. I expect this to fail before the sockets do. Fix: send the batters and bowler in the `ball` message or cache `/state` for a few seconds per match.
 2. **Reconnect storm.** After a restart or deploy every fan reconnects at once and each connection runs `replay()`, a joined query with a sub-select, plus a match lookup. With 10 pooled connections these queue. Fixes: cache recent balls in memory, add jittered client backoff, cap connections.
 3. **Fan-out CPU.** `broadcast()` loops over every socket and each socket runs `JSON.stringify` per message, so every ball costs about 100,000 serializations on one thread, times three to four messages per ball. Fix: serialize once per message.
 4. **One process holds every socket.** Memory per socket, the 15 s ping loop and the single event loop all grow with fans. Going beyond one instance needs a shared bus (Redis pub/sub, G1), which is not built. It also needs a single owner for the simulator (today every instance would start its own loop and double the ball rate) and shared rate-limit counters.
 5. **Chat.** Every message goes to every socket. The per-user limit is 5 per 10 s, so a busy room multiplies fan-out. Fixes: batch chat sends or sample for large rooms.
 6. **AI quotas.** Ask is limited to 10 per minute per IP, but 100,000 fans would exhaust the daily Flash-Lite budget quickly. The app then returns SQL template answers and blocklist-only moderation, which still work, with less polish.
 
-Writes to `balls` are not the problem in this design: one insert per 3 s per match. SPEC.md section 11 names write load on `balls` as a concern. From the code I rank reads and fan-out higher, and the 100,000-fan ordering above is my own reasoning, not a measurement.
+Writes to `balls` are not the problem in this design: one insert per 2.8 s per match. SPEC.md section 11 names write load on `balls` as a concern. From the code I rank reads and fan-out higher, and the 100,000-fan ordering above is my own reasoning, not a measurement.

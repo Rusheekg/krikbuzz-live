@@ -160,6 +160,25 @@ it('ends a chase on a winning extra without consuming a legal ball', async () =>
   expect(await state()).toMatchObject({ status: 'intermission', legal_balls: 0 });
 });
 
+it('subtracts tick time and skips catch-up after an overrun', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const timers = vi.spyOn(globalThis, 'setTimeout');
+  const stop = startSimulator(id);
+  try {
+    for (const [delay, elapsed] of [[2800, 120], [2680, 3500], [2800, 0]]) {
+      await vi.waitFor(() => expect(timers).toHaveBeenCalledWith(expect.any(Function), delay), { interval: 0 });
+      if (!elapsed) break;
+      timers.mockClear();
+      vi.advanceTimersByTime(delay + elapsed);
+    }
+  } finally {
+    await stop();
+    timers.mockRestore();
+    vi.useRealTimers();
+  }
+  expect(await sequences()).toEqual([1, 2]);
+});
+
 it('runs the loop on an injected interval', async () => {
   const stop = startSimulator(id, 20);
   try {

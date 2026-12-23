@@ -117,11 +117,12 @@ it.each([
   const client = await connect();
   await vi.waitFor(() => expect(hasClients(id)).toBe(true));
   const generate = vi.spyOn(ai, 'generate').mockImplementation(async (_, __, fact, options) =>
-    options.fallback ? { text: fact, model: 'gemini-3.5-flash-lite' } : null);
+    options.route === 'flash' ? { text: fact, model: 'gemini-3.5-flash-lite' } : null);
   const { ball } = await tick(id);
   expect(ball.batter_runs).toBe(2);
   await vi.waitFor(() => expect(client.commentary).toHaveLength(1));
-  expect(generate.mock.calls.map(call => call[3].fallback)).toEqual(eligible ? [false, true] : [false]);
+  expect(generate.mock.calls.map(call => call[3].route)).toEqual(
+    eligible ? ['primary', 'backup', 'flash'] : ['primary', 'backup']);
   const { rows } = await pool.query(
     'SELECT commentary_source, commentary_model FROM balls WHERE match_id=$1', [id]);
   expect(rows).toEqual([eligible

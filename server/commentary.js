@@ -108,9 +108,9 @@ export function createCommentaryQueue({ connected = hasClients, write = storeLin
     const names = ball.extra_type ? [ball.bowler] : [ball.batter, ball.bowler];
     const expires = new Date(ball.created_at).getTime() + 10_000;
     const canAttempt = () => Date.now() < expires && connected(ball.match_id);
-    async function attempt(fallback) {
+    async function attempt(route) {
       const line = await rephrase('commentary', fact, names, vocabulary, llm, {
-        fallback, canAttempt, priority, expires, onMiss,
+        route, canAttempt, priority, expires, onMiss,
       });
       if (!line || hasOutcome(ball, line.text)) return line;
       onMiss(line.model, 'validation');
@@ -118,9 +118,10 @@ export function createCommentaryQueue({ connected = hasClients, write = storeLin
     }
     let line;
     try {
-      if (canAttempt()) line = await attempt(false);
+      if (canAttempt()) line = await attempt('primary');
       else onMiss(primary, 'skipped');
-      if (!line && canAttempt() && await highlight(ball) && canAttempt()) line = await attempt(true);
+      if (!line && canAttempt()) line = await attempt('backup');
+      if (!line && canAttempt() && await highlight(ball) && canAttempt()) line = await attempt('flash');
     } catch {
       // Even if a milestone lookup fails, finish the ball with its template.
       onMiss(primary, 'skipped');
@@ -149,7 +150,7 @@ export function createCommentaryQueue({ connected = hasClients, write = storeLin
     if (!connected(ball.match_id) || waiting.length >= 200) {
       onMiss(primary, 'skipped');
       write(ball, template(ball), 'template').catch(failed);
-    } else if (active < 2) start(ball);
+    } else if (active < 4) start(ball);
     else waiting.push(ball);
   };
 }

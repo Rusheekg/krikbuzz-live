@@ -15,7 +15,7 @@ A real-time cricket match centre with AI.
 - Web client (mobile-first): live scoreboard, ball-by-ball feed, predictions, leaderboard, fan chat, "Ask the match" box.
 - API: auth, matches, balls, predictions, leaderboard, chat, ask, simulate.
 - WebSocket hub that fans every ball out to every connected fan within 1 second, with replay on reconnect.
-- Ball simulator that runs an always-live demo match (id `demo`), one ball every 3 seconds, in two-innings T20 cycles that never stop.
+- Ball simulator that runs an always-live demo match (id `demo`), targeting one ball every 2.8 seconds, in two-innings T20 cycles that never stop.
 - Persistent storage: users, players, matches, balls, predictions, chat.
 - LLM for commentary, phrasing SQL-backed Ask answers and classifying chat after the blocklist. All three work without a provider.
 
@@ -39,7 +39,7 @@ A real-time cricket match centre with AI.
 | Load test | Node script with `ws`, 50 clients | `scripts/loadtest.js`, no extra install |
 | Security | Helmet, CORS allowlist, JSON body limit, JWT expiry, gitleaks for secret-history scan | |
 | CI | GitHub Actions: install, lint, test on every push | |
-| LLM | Google Gemini API, behind one wrapper (`server/ai.js`) | Gemma 4 26B A4B and Gemini 3.5 Flash-Lite with deterministic fallback |
+| LLM | Google Gemini API, behind one wrapper (`server/ai.js`) | Gemma 4 26B A4B, Gemma 4 31B and Gemini 3.5 Flash-Lite with deterministic fallback |
 | Hosting | Railway: always-on web service plus Railway PostgreSQL | Backup: Render paid tier. Never Render free for the final link |
 | Live check | Incognito window and curl | Run before submit |
 
@@ -90,9 +90,9 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 
 ### 3.2 Event flow
 
-1. **Simulator tick (every 3 s).** In one transaction: lock the `matches` row (`SELECT ... FOR UPDATE`), compute the next delivery from match state, insert the `balls` row with `seq = next_seq`, update the match state (score snapshot, over, wickets, target, `next_seq + 1`), commit. Only after commit, call `hub.broadcast`, which sends the ball and the new scoreboard. Only after commit, queue commentary.
+1. **Simulator tick (target 2.8 s).** Schedule from each tick start, never overlap ticks and wait a full interval after an overrun instead of catching up. In one transaction: lock the `matches` row (`SELECT ... FOR UPDATE`), compute the next delivery from match state, insert the `balls` row with `seq = next_seq`, update the match state (score snapshot, over, wickets, target, `next_seq + 1`), commit. Only after commit, call `hub.broadcast`, which sends the ball and the new scoreboard. Only after commit, queue commentary.
 2. **Restart recovery.** On boot, load each `matches` row (cycle, innings, over, wickets, target, `next_seq`, striker, non-striker and bowler) and resume. `seq` never resets.
-3. **Commentary (async).** After commit and ball broadcast, two workers handle up to 200 waiting balls without delaying the feed. Use the routing and limits in section 5.1. Use a deterministic template for overflow, stale jobs, empty rooms and any ball without a usable model response. Write exactly one line, its source and the optional model name together, then broadcast `commentary` with that seq. On startup, fill missing lines with templates without replacing existing lines.
+3. **Commentary (async).** After commit and ball broadcast, four workers handle up to 200 waiting balls without delaying the feed. Use the routing and limits in section 5.1. Use a deterministic template for overflow, stale jobs, empty rooms and any ball without a usable model response. Write exactly one line, its source and the optional model name together, then broadcast `commentary` with that seq. On startup, fill missing lines with templates without replacing existing lines.
 4. **Reconnect.** Client connects with `since=<last seq>`. Server validates params, subscribes to the room and buffers live messages, replays `balls WHERE seq > since ORDER BY seq LIMIT 1000`, then flushes the buffer skipping any `seq` already sent. If more than 1000 are missing, the server sends `{"type":"replay_truncated","next_since":N}` and the client calls the REST balls endpoint to page through the rest.
 5. **Over completes.** In the transaction that stores the sixth legal ball or the delivery ending the innings, mark only the over's `locked` predictions `scored`. Set `actual_runs`, `points` and `scored_at`. At innings end also settle predictions for overs that never started. After commit broadcast `over_scored` for the played over and `leaderboard`.
 6. **Prediction request.** One transaction: lock the match row, check the target over has not started and the cycle matches, insert with status `open`. The unique key `(match_id, cycle, user_id, innings, over_no)` is the final guard against double predictions.
@@ -123,7 +123,7 @@ krikbuzz-live/
 │   ├── sim.js              # simulator + match state
 │   ├── score.js            # PURE: legal balls, overs, run rate, buckets, points
 │   ├── hub.js              # WebSocket rooms, replay, heartbeat
-│   ├── ai.js               # Google API wrapper, per-model limits, retries and breakers
+│   ├── ai.js               # Google API wrapper, per-model limits and breakers
 │   ├── commentary.js       # post-commit workers and templates
 │   ├── grounding.js        # shared name, number and vocabulary checks
 │   ├── ask.js              # intents, SQL, computed answers, checks
@@ -214,18 +214,19 @@ Indexes:
 
 ### 5.1 AI settings and grounding
 
-P6.1 uses the Google Gemini API with `LLM_PROVIDER=google` or `gemini`. Use `none` to disable calls. Send `LLM_API_KEY` privately in the API key header and never log it. Set `thinkingLevel` to `minimal` and `includeThoughts` to false. This disables thinking for [Gemma 4](https://gemma.ai/deployment/gemini-api/#thinking) and selects the lowest level for [Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/thinking#thinking-levels). Keep output short and discard reasoning.
+M6a uses the Google Gemini API with `LLM_PROVIDER=google` or `gemini`. Use `none` to disable calls. Send `LLM_API_KEY` privately in the API key header and never log it. Set `thinkingLevel` to `minimal` and `includeThoughts` to false. This disables thinking for [Gemma 4](https://gemma.ai/deployment/gemini-api/#thinking) and selects the lowest level for [Gemini 3.5 Flash-Lite](https://ai.google.dev/gemini-api/docs/thinking#thinking-levels). Keep output short and discard reasoning.
 
 | Model | Uses | Rolling minute | UTC day |
 |---|---|---|---|
 | `LLM_MODEL=gemma-4-26b-a4b-it` | Primary commentary | `LLM_RPM` | `LLM_DAILY_BUDGET_REQUESTS` |
+| `gemma-4-31b-it` | Backup for any primary miss | `LLM_RPM` independently | `LLM_DAILY_BUDGET_REQUESTS` independently |
 | `LLM_SECONDARY_MODEL=gemini-3.5-flash-lite` | Ask, moderation and eligible commentary fallback | `LLM_SECONDARY_RPM` total, at most half rounded down for commentary | `LLM_SECONDARY_DAILY_BUDGET` total, final `LLM_SECONDARY_RESERVED` calls for Ask and moderation only |
 
 - Count every attempt before sending in `ai_usage` by model and UTC day, including retries, failures and timeouts. Enforce rolling limits across matches. A missing or nonpositive budget or RPM disables that model.
-- Reserve the last quarter (rounded up) of each model's commentary RPM and daily allowance for wickets, fours and sixes. Apply this inside the existing model caps and Flash-Lite reservations. Use consistent participant order per outcome, supply permitted vocabulary, and check the outcome as well as names, numbers and vocabulary.
-- Count commentary misses by model and reason, including skipped jobs and unsuccessful attempts before retry. Log the first of each pair per minute and a summary after each active minute. Exclude prompts, responses, credentials and user data.
-- Start commentary requests only while a client is connected to the match and the ball is under 10 seconds old. Retry a Gemma HTTP 503 once after 300–800 ms of random jitter. Recheck freshness, room, breaker and limits before every attempt.
-- If Gemma fails, times out, is skipped or fails validation, try Flash-Lite once only for a wicket, four, six, a batter reaching or crossing 50 or 100, or the ball ending an innings or match. Count only that batter's runs in the same innings and cycle. Completing an over alone does not qualify. Use a template for all other Gemma misses and whenever Flash-Lite cannot provide a valid line. Discard stale results.
+- Cap each Gemma independently at 24 attempts per rolling 60 seconds and 10,000 per UTC day, and Flash-Lite at 12 and 450 respectively. Lower configured limits apply immediately. Never wait for quota. Reserve the last quarter (rounded up) of Flash-Lite's commentary RPM and daily allowance for wickets, fours and sixes. Neither Gemma has a highlight reservation. Use consistent participant order per outcome, supply permitted vocabulary, and check the outcome as well as names, numbers and vocabulary.
+- Count commentary misses by model and reason, including skipped jobs and unsuccessful attempts before fallback. Log the first of each pair per minute and a summary after each active minute. Exclude prompts, responses, credentials and user data.
+- Start commentary requests only while a client is connected to the match and the ball is under 10 seconds old. Try 26B on every eligible ball, then 31B only if 26B fails, times out, is blocked or fails grounding. Never retry the same model, including on HTTP 503. Recheck freshness, room, breaker and limits before every attempt.
+- If neither Gemma supplies a usable line, try Flash-Lite once only for a wicket, four, six, a batter reaching or crossing 50 or 100, or the ball ending an innings or match. Count only that batter's runs in the same innings and cycle. Completing an over alone does not qualify. Use a template for all other Gemma misses and whenever Flash-Lite cannot provide a valid line. Discard stale results.
 - Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Cap commentary requests at the remaining ten-second freshness window. On wickets, fours and sixes leave up to three seconds for Flash-Lite (at most half the remaining time and at most one request timeout). Ask also has a fixed 1500 ms phrasing deadline: past it the SQL template answer is returned and the late reply is discarded. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
 - Each model has its own breaker. Five consecutive failed requests open it for 30 seconds. Allow one trial after that interval. Success resets the failure count and closes the breaker. A failed trial opens it again. HTTP 429 also pauses only that model for `Retry-After` (seconds or HTTP date), defaulting to 60 seconds.
 - Both models may only rephrase a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Ask falls back to its SQL-derived answer. Unsupported questions never go to the provider.
@@ -350,7 +351,7 @@ Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the ma
 | Phase | Dates | Work | Done when |
 |---|---|---|---|
 | 0. Setup | Tue 22 | Repo with `.gitignore` and first commit, folders, `.env.example`, Postgres in Docker, blank app on Railway | Live URL returns `{"status":"ok"}` |
-| 1. Data and simulator | Tue 22 to Wed 23 | Migrations and seed, transactional simulator, restart recovery, `score.js` unit tests | Balls appear every 3 s, survive a restart, seq continues |
+| 1. Data and simulator | Tue 22 to Wed 23 | Migrations and seed, transactional simulator, restart recovery, `score.js` unit tests | Balls average 2.8 s apart, survive a restart, seq continues |
 | 2. Auth and contract | Wed 23 | Signup, login, roles, all REST routes, status-code tests | Contract suite green |
 | 3. Realtime | Thu 24 | Hub rooms, replay, buffered dedupe, heartbeat, dead-socket cleanup, `replay_truncated` | Two tabs in sync; a tab closed for 30 s catches up in order |
 | 4. Predictions, leaderboard, chat | Thu 24 to Fri 25 | Predictions lock and scoring, idempotent over scoring, leaderboard message, chat with rate limit and moderation | Race test passes; 6th message in 10 s gets 429 |
