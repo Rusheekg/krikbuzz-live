@@ -47,7 +47,9 @@ export function chaseOf(scoreboard) {
 
 // Everything the hero and the sticky bar show, from the live feed (freshest score)
 // and the state snapshot (batters, bowler, other innings).
-export function heroModel(match, feed, state) {
+// A snapshot older than the score is kept on screen (same cycle and innings) until
+// `expired` says it has been behind too long; then the tables are dropped.
+export function heroModel(match, feed, state, expired = false) {
   const s = feed.scoreboard;
   const meta = feed.scoreMeta;
   if (!s || !meta) return null;
@@ -62,7 +64,7 @@ export function heroModel(match, feed, state) {
     scores[fielding.id] = { innings: 1, runs: s.target - 1, wickets: null, overs: null };
   }
   const current = sameCycle && state.status === 'live' && state.innings === meta.innings
-    && state.latest_seq === feed.scoreSeq; // players must be for the same ball as the score
+    && (state.latest_seq === feed.scoreSeq || !expired);
   const lastSix = feed.balls.filter(b => b.cycle === meta.cycle && b.innings === meta.innings).slice(-6);
   return {
     cycle: meta.cycle,

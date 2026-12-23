@@ -100,7 +100,7 @@ describe('match helpers', () => {
     expect(heroModel(match, emptyFeed, state)).toBeNull();
   });
 
-  it('hides batters and bowler unless the snapshot is for the same ball as the score', () => {
+  it('keeps the last snapshot while behind, and drops it once expired', () => {
     const feed = {
       ...emptyFeed, balls: [ball(107)], scoreSeq: 107,
       scoreboard: { runs: 142, wickets: 4, overs: '16.3', run_rate: 8.6, target: 169, required_rate: 7.71 },
@@ -111,9 +111,11 @@ describe('match helpers', () => {
       batters: [{ name: 'Arin Vale', runs: 54, balls: 38, on_strike: true }],
       bowler: { name: 'Zev Alder', overs: '3.3', runs: 28, wickets: 2 },
     };
-    expect(heroModel(match, feed, state).batters).toBeNull(); // one ball behind
-    expect(heroModel(match, feed, state).bowler).toBeNull();
-    expect(heroModel(match, feed, { ...state, latest_seq: 108 }).batters).toBeNull(); // ahead
-    expect(heroModel(match, feed, { ...state, latest_seq: 107 }).batters).toHaveLength(1);
+    expect(heroModel(match, feed, state).batters).toHaveLength(1); // behind, not yet expired
+    expect(heroModel(match, feed, state, true).batters).toBeNull(); // behind for 2s
+    expect(heroModel(match, feed, state, true).bowler).toBeNull();
+    expect(heroModel(match, feed, { ...state, latest_seq: 107 }, true).batters).toHaveLength(1);
+    expect(heroModel(match, feed, { ...state, innings: 1 }).batters).toBeNull(); // no earlier snapshot for this innings
+    expect(heroModel(match, feed, null).batters).toBeNull();
   });
 });

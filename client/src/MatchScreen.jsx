@@ -144,7 +144,15 @@ function LiveMatch({ match }) {
   const tabs = useRef(null);
   const panels = useRef(null);
   useStickyLayout(bar, tabs);
-  const model = heroModel(match, feed, details.value);
+  const behind = Boolean(details.value) && details.value.latest_seq !== feed.scoreSeq;
+  const [expired, setExpired] = useState(false);
+  useEffect(() => {
+    setExpired(false);
+    if (!behind) return undefined;
+    const timer = setTimeout(() => setExpired(true), 2000);
+    return () => clearTimeout(timer);
+  }, [behind, details.value?.latest_seq]); // restarts only when a new snapshot arrives, not per ball
+  const model = heroModel(match, feed, details.value, expired);
 
   function choose(id) {
     setTab(id);
