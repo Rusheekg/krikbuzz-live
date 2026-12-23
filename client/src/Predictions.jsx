@@ -20,7 +20,7 @@ function describe(p) {
       : `Scored: ${p.points} point${p.points === 1 ? '' : 's'}. The over had ${p.actual_runs} runs.`;
   }
   if (p.status === 'locked') return 'Locked. The over has started, so points come when it ends.';
-  return 'Open. It locks when the first ball of the over is bowled.';
+  return 'Saved. It is locked in and cannot be changed. Points come when the over ends.';
 }
 
 export default function Predictions({ matchId, bus, resyncs }) {

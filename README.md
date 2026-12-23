@@ -62,7 +62,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Reported result for the current code: **138 server tests and 46 client tests passed, and the build passed.** I did not re-run them while writing these docs.
+Reported result for the current code: **138 server tests and 51 client tests passed, and the build passed.** I did not re-run them while writing these docs.
 
 ### Load test
 
