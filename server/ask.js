@@ -91,10 +91,20 @@ async function compute(matchId, intent) {
   }
 }
 
-export async function answerQuestion(matchId, question, llm) {
+// Phrasing is optional polish: past this deadline the SQL template answer is returned.
+export const PHRASE_DEADLINE_MS = 1500;
+
+function withinDeadline(promise, ms) {
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(resolve, ms, null); });
+  return Promise.race([promise.catch(() => null), late]).finally(() => clearTimeout(timer));
+}
+
+export async function answerQuestion(matchId, question, llm, deadlineMs = PHRASE_DEADLINE_MS) {
   const intent = matchIntent(question);
   if (!intent) return { answer: "I can't answer that from the match data.", grounded: false };
   const { text, names, vocabulary } = await compute(matchId, intent);
-  const line = vocabulary && await rephrase('ask', text, names, vocabulary, llm);
+  const line = vocabulary &&
+    await withinDeadline(rephrase('ask', text, names, vocabulary, llm), deadlineMs);
   return { answer: line?.text || text, grounded: true };
 }

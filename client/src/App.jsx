@@ -19,15 +19,24 @@ export default function App() {
 
   return (
     <>
-      <a className="skip" href="#main">Skip to content</a>
-      <header className="top">
-        <a className="brand" href="#/" aria-label="Krikbuzz Live home">Krikbuzz <span>Live</span></a>
-        <AuthBar />
-      </header>
+      {/* The sheet makes this shell inert while it is open. */}
+      <div id="app-shell">
+        <a className="skip" href="#main">Skip to content</a>
+        <header className="top">
+          <div className="top-inner">
+            <a className="brand" href="#/" aria-label="Krikbuzz Live home">
+              <span className="brand-mark" aria-hidden="true" />
+              <span className="brand-word">Krikbuzz</span>
+              <span className="brand-live">Live</span>
+            </a>
+            <AuthBar />
+          </div>
+        </header>
+        <main id="main" tabIndex={-1}>
+          {matchId ? <MatchScreen matchId={matchId} /> : <Home />}
+        </main>
+      </div>
       <AuthPanel />
-      <main id="main" tabIndex={-1}>
-        {matchId ? <MatchScreen matchId={matchId} /> : <Home />}
-      </main>
     </>
   );
 }

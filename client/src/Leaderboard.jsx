@@ -31,25 +31,38 @@ export default function Leaderboard({ matchId, bus, resyncs }) {
   }, [matchId, resyncs, tries]);
 
   return (
-    <section className="panel" aria-labelledby="lb-heading">
-      <h2 id="lb-heading">Leaderboard</h2>
-      {state.status === 'loading' && <p role="status" className="note">Loading leaderboard…</p>}
+    <section className="card-section" aria-labelledby="lb-heading">
+      <div className="section-head">
+        <h2 id="lb-heading" className="panel-title">Leaderboard</h2>
+        <p className="section-sub">Prediction points, this match</p>
+      </div>
+      {state.status === 'loading' && (
+        <div role="status" className="list-skeleton">
+          <span className="sr-only">Loading leaderboard…</span>
+          <span className="skeleton-row" /><span className="skeleton-row" />
+        </div>
+      )}
       {state.status === 'error' && (
-        <div role="alert" className="note error">
+        <div role="alert" className="notice notice-error">
           <p>{loadError.leaderboard}</p>
-          <button type="button" onClick={() => { setState({ status: 'loading', rows: [] }); setTries(t => t + 1); }}>Try again</button>
+          <button type="button" className="btn btn-small" onClick={() => { setState({ status: 'loading', rows: [] }); setTries(t => t + 1); }}>Try again</button>
         </div>
       )}
       {state.status === 'ready' && state.rows.length === 0 && (
-        <p className="note">No scores yet. Predict an over to get on the board.</p>
+        <div className="empty">
+          <p className="empty-title">No scores yet</p>
+          <p>Predict an over to get on the board.</p>
+        </div>
       )}
       {state.status === 'ready' && state.rows.length > 0 && (
         <table className="board">
           <caption className="sr-only">Prediction points this match</caption>
-          <thead><tr><th scope="col">#</th><th scope="col">Fan</th><th scope="col" className="num">Points</th></tr></thead>
+          <thead><tr><th scope="col" className="rank">#</th><th scope="col">Fan</th><th scope="col" className="num">Points</th></tr></thead>
           <tbody>
             {state.rows.map((r, i) => (
-              <tr key={`${r.name}-${i}`}><td>{i + 1}</td><th scope="row">{r.name}</th><td className="num">{r.points}</td></tr>
+              <tr key={`${r.name}-${i}`} className={i === 0 ? 'is-top' : undefined}>
+                <td className="rank num">{i + 1}</td><th scope="row">{r.name}</th><td className="num pts">{r.points}</td>
+              </tr>
             ))}
           </tbody>
         </table>

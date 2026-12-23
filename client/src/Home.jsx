@@ -1,5 +1,42 @@
 import { useEffect, useState } from 'react';
 import { fetchMatches } from './api.js';
+import { chaseOf, teamsInOrder } from './match.js';
+import { scoreboardFromMatch } from './feed.js';
+
+function MatchCard({ m }) {
+  const live = m.status === 'live';
+  const s = scoreboardFromMatch(m);
+  const chase = live ? chaseOf(s) : null;
+  const teams = teamsInOrder(m);
+  const scoreOf = team => {
+    if (team.id === m.batting_team_id) return <><span className="num team-runs">{s.runs}/{s.wickets}</span> <span className="num team-overs">({s.overs}<span className="sr-only"> overs</span>)</span></>;
+    if (m.innings === 2 && m.target != null) return <span className="num team-runs">{m.target - 1}</span>;
+    return <span className="team-yet">Yet to bat</span>;
+  };
+  return (
+    <a className="match-card" href={`#/match/${encodeURIComponent(m.id)}`}>
+      <span className="match-card-top">
+        <span className={`pill pill-${live ? 'live' : 'result'}`}><span className="pill-dot" aria-hidden="true" />{live ? 'Live' : 'Break'}</span>
+        <span className="eyebrow">Match {m.cycle} · T20 · {live ? `Innings ${m.innings}` : 'Next match soon'}</span>
+      </span>
+      <span className="match-card-title">{teams[0].name} v {teams[1].name}</span>
+      <span className="teams">
+        {teams.map(t => (
+          <span key={t.id} className={`team tone-${t.tone}${live && t.id === m.batting_team_id ? ' is-batting' : ''}`}>
+            <span className="team-name">{t.name}{live && t.id === m.batting_team_id && <span className="team-flag">Batting</span>}</span>
+            <span className="team-score">{scoreOf(t)}</span>
+          </span>
+        ))}
+      </span>
+      {chase && (
+        <span className="match-card-line">
+          {m.batting_team} need <span className="num">{chase.need}</span> from <span className="num">{chase.ballsLeft}</span> balls
+        </span>
+      )}
+      <span className="match-card-cta">Open match centre <span aria-hidden="true">→</span></span>
+    </a>
+  );
+}
 
 export default function Home() {
   const [state, setState] = useState({ status: 'loading', matches: [] });
@@ -17,32 +54,35 @@ export default function Home() {
   }, [tries]);
 
   return (
-    <section aria-labelledby="matches-heading">
-      <h1 id="matches-heading">Live matches</h1>
-      {state.status === 'loading' && <p role="status" className="note">Loading matches…</p>}
+    <section className="page" aria-labelledby="matches-heading">
+      <header className="page-head">
+        <p className="eyebrow">Match centre</p>
+        <h1 id="matches-heading" className="page-title">Live matches</h1>
+        <p className="page-lede">Ball-by-ball scores, over predictions, fan chat and answers from the match data.</p>
+      </header>
+      {state.status === 'loading' && (
+        <div className="cards" role="status">
+          <span className="sr-only">Loading matches…</span>
+          <div className="match-card is-skeleton" aria-hidden="true" />
+        </div>
+      )}
       {state.status === 'error' && (
-        <div role="alert" className="note error">
-          <p>Could not load matches.</p>
-          <button type="button" onClick={() => setTries(t => t + 1)}>Try again</button>
+        <div role="alert" className="state-card">
+          <p className="state-title">Could not load matches</p>
+          <p>Check your connection, then try again.</p>
+          <button type="button" className="btn btn-primary" onClick={() => setTries(t => t + 1)}>Try again</button>
         </div>
       )}
       {state.status === 'ready' && state.matches.length === 0 && (
-        <p className="note">No matches are on right now. Check back soon.</p>
+        <div className="state-card">
+          <p className="state-title">No matches right now</p>
+          <p>The next match starts soon. Check back in a moment.</p>
+          <button type="button" className="btn" onClick={() => setTries(t => t + 1)}>Refresh</button>
+        </div>
       )}
       {state.status === 'ready' && state.matches.length > 0 && (
         <ul className="cards">
-          {state.matches.map(m => (
-            <li key={m.id}>
-              <a className="card" href={`#/match/${encodeURIComponent(m.id)}`}>
-                <span className="card-title">{m.batting_team} vs {m.bowling_team}</span>
-                <span className="card-meta">
-                  {m.status === 'live' ? <span className="pill live">Live</span> : <span className="pill">Break</span>}
-                  {' '}Innings {m.innings} · {m.runs}/{m.wickets}
-                </span>
-                <span className="card-cta">Open match</span>
-              </a>
-            </li>
-          ))}
+          {state.matches.map(m => <li key={m.id}><MatchCard m={m} /></li>)}
         </ul>
       )}
     </section>

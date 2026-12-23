@@ -41,7 +41,11 @@ export function fetchBalls(matchId, since, limit, signal) {
   return request(`${match(matchId)}/balls?since=${since}&limit=${limit}`, { signal, auth: false });
 }
 
-export const signup = body => request('/api/auth/signup', { method: 'POST', body, auth: false });
+export async function fetchState(matchId, signal) {
+  return (await request(`${match(matchId)}/state`, { signal, auth: false })).state;
+}
+
+export const signup =body => request('/api/auth/signup', { method: 'POST', body, auth: false });
 export const login = body => request('/api/auth/login', { method: 'POST', body, auth: false });
 
 export async function fetchLeaderboard(matchId, signal) {

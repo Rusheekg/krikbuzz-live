@@ -3,7 +3,7 @@ import request from 'supertest';
 import './testSchema.js';
 import { pool } from '../server/db.js';
 import { createApp } from '../server/app.js';
-import { answerQuestion, matchIntent } from '../server/ask.js';
+import { answerQuestion, matchIntent, PHRASE_DEADLINE_MS } from '../server/ask.js';
 
 beforeAll(async () => {
   await pool.query(`
@@ -62,6 +62,23 @@ it('does not pass questions, unsupported requests or invented facts through to t
   expect((await ask()).answer).toBe('Zev Alder leads with 12 runs.');
   expect(llm.mock.calls[0][2]).toBe('Zev Alder is the top scorer with 12 runs.');
   for (let i = 0; i < 2; i++) expect((await ask()).answer).toBe('Zev Alder is the top scorer with 12 runs.');
+});
+
+it('returns the SQL answer when phrasing takes longer than 1500 ms', async () => {
+  expect(PHRASE_DEADLINE_MS).toBe(1500);
+  const template = 'Zev Alder is the top scorer with 12 runs.';
+  const after = (ms, text) => vi.fn(() => new Promise(resolve => setTimeout(resolve, ms, { text })));
+  const slow = after(1800, 'Zev Alder leads with 12 runs.');
+  const started = Date.now();
+  expect(await answerQuestion('demo', 'top_scorer', slow)).toEqual({ answer: template, grounded: true });
+  const took = Date.now() - started;
+  expect(slow).toHaveBeenCalledOnce();
+  expect(took).toBeGreaterThanOrEqual(1400);
+  expect(took).toBeLessThan(1800);
+  const quick = after(20, 'Zev Alder leads with 12 runs.');
+  expect(await answerQuestion('demo', 'top_scorer', quick)).toEqual({ answer: 'Zev Alder leads with 12 runs.', grounded: true });
+  const failing = vi.fn().mockRejectedValue(new Error('provider down'));
+  expect(await answerQuestion('demo', 'top_scorer', failing)).toEqual({ answer: template, grounded: true });
 });
 
 it('handles a fresh cycle without borrowing previous leaders, overs or target', async () => {

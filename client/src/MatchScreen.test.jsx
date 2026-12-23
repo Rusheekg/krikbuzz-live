@@ -1,0 +1,132 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import App from './App.jsx';
+import { signOut } from './authStore.js';
+
+const match = {
+  id: 'demo', status: 'live', cycle: 3, innings: 2, runs: 142, wickets: 4, legal_balls: 99, target: 169,
+  latest_seq: 500, batting_team_id: 'tigers', bowling_team_id: 'lions', batting_team: 'Tigers', bowling_team: 'Lions',
+};
+const state = {
+  status: 'live', cycle: 3, innings: 2, latest_seq: 500,
+  batters: [{ name: 'Arin Vale', runs: 54, balls: 38, on_strike: true }, { name: 'Niko Thorne', runs: 12, balls: 9, on_strike: false }],
+  bowler: { name: 'Zev Alder', overs: '3.3', runs: 28, wickets: 2 },
+  innings_scores: [
+    { innings: 1, team_id: 'lions', runs: 168, wickets: 7, overs: '20.0' },
+    { innings: 2, team_id: 'tigers', runs: 142, wickets: 4, overs: '16.3' },
+  ],
+};
+const ok = body => ({ ok: true, status: 200, json: async () => body });
+
+class FakeSocket {
+  static all = [];
+  constructor(url) { this.url = url; FakeSocket.all.push(this); }
+  close() { this.closed = true; }
+}
+
+function mockServer() {
+  const routes = {
+    '/api/matches': () => ok({ matches: [match] }),
+    '/state': () => ok({ state }),
+    '/balls': () => ok({ balls: [], next_since: 470 }),
+    '/chat': () => ok({ messages: [] }),
+    '/leaderboard': () => ok({ leaderboard: [] }),
+    '/prediction-target': () => ok({ target: { cycle: 3, innings: 2, over: 18 } }),
+    '/ask': () => ok({ answer: 'Arin Vale is the top scorer with 54 runs.', grounded: true }),
+  };
+  vi.stubGlobal('fetch', vi.fn(async url => {
+    const path = String(url).split('?')[0];
+    const key = Object.keys(routes).find(k => path === k || path.endsWith(k));
+    if (!key) throw new Error(`unmocked ${url}`);
+    return routes[key]();
+  }));
+}
+
+beforeEach(() => {
+  signOut();
+  FakeSocket.all = [];
+  vi.stubGlobal('WebSocket', FakeSocket);
+  mockServer();
+  location.hash = '#/match/demo';
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  location.hash = '';
+});
+
+describe('Match screen', () => {
+  it('shows the hero: fixed team order, chase, batters, bowler', async () => {
+    render(<App />);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Lions v Tigers' })).toBeInTheDocument();
+    const teams = within(await screen.findByRole('list', { name: 'Innings scores' })).getAllByRole('listitem');
+    expect(teams[0]).toHaveTextContent('Lions');
+    expect(teams[1]).toHaveTextContent(/Tigers\s*Batting\s*142\/4/);
+    expect(document.querySelector('.equation-line')).toHaveTextContent('Tigers need 27 runs from 21 balls');
+    expect(await screen.findByRole('rowheader', { name: /Arin Vale, on strike/ })).toBeInTheDocument();
+    expect(screen.getByRole('rowheader', { name: 'Zev Alder' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Score summary' })).toHaveTextContent(/Target\s*169/);
+  });
+
+  it('has keyboard tabs that keep typed text, answers and the one WebSocket', async () => {
+    render(<App />);
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.map(t => t.textContent)).toEqual(['Live', 'Predict', 'Chat', 'Ask']);
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    expect(tabs.map(t => t.tabIndex)).toEqual([0, -1, -1, -1]);
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', tabs[0].id);
+
+    tabs[0].focus();
+    fireEvent.keyDown(tabs[0], { key: 'ArrowRight' });
+    expect(tabs[1]).toHaveAttribute('aria-selected', 'true');
+    expect(tabs[1]).toHaveFocus();
+    fireEvent.keyDown(tabs[1], { key: 'End' });
+    expect(tabs[3]).toHaveFocus();
+    fireEvent.keyDown(tabs[3], { key: 'ArrowRight' });
+    expect(tabs[0]).toHaveFocus();
+    fireEvent.keyDown(tabs[0], { key: 'ArrowLeft' });
+    expect(tabs[3]).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', tabs[3].getAttribute('aria-controls'));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Who is the top scorer?' }));
+    expect(await screen.findByText('Arin Vale is the top scorer with 54 runs.')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/your question/i), { target: { value: 'What is the run rate?' } });
+
+    fireEvent.click(tabs[2]);
+    expect(screen.getByRole('heading', { name: 'Fan chat' })).toBeVisible();
+    fireEvent.keyDown(tabs[2], { key: 'Home' });
+    expect(tabs[0]).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(tabs[3]);
+    expect(screen.getByLabelText(/your question/i)).toHaveValue('What is the run rate?');
+    expect(screen.getByText('Arin Vale is the top scorer with 54 runs.')).toBeInTheDocument();
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(FakeSocket.all[0].closed).toBeUndefined();
+  });
+
+  it('opens log in as a modal sheet that traps focus, closes on Escape and returns focus', async () => {
+    render(<App />);
+    await screen.findAllByRole('tab');
+    const opener = screen.getAllByRole('button', { name: 'Log in' })[0];
+    opener.focus();
+    fireEvent.click(opener);
+    const dialog = await screen.findByRole('dialog', { name: 'Log in' });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(document.getElementById('app-shell')).toHaveAttribute('inert');
+    const email = within(dialog).getByLabelText('Email');
+    await waitFor(() => expect(email).toHaveFocus());
+
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    const last = within(dialog).getByRole('button', { name: 'Sign up' });
+    last.focus();
+    fireEvent.keyDown(last, { key: 'Tab' });
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(close, { key: 'Tab', shiftKey: true });
+    expect(last).toHaveFocus();
+
+    fireEvent.click(last); // switches to sign up inside the same sheet
+    expect(await screen.findByRole('dialog', { name: 'Sign up' })).toBeInTheDocument();
+    act(() => { fireEvent.keyDown(document.activeElement, { key: 'Escape' }); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.getElementById('app-shell')).not.toHaveAttribute('inert');
+    expect(opener).toHaveFocus();
+  });
+});

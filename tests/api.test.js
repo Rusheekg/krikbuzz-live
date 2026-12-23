@@ -105,7 +105,7 @@ it('requires authentication and restricts simulation to admins', async () => {
 
 it('returns 404 for every route on an unknown match', async () => {
   path = '/api/matches/unknown';
-  for (const route of ['balls', 'leaderboard']) await api.get(path + '/' + route).expect(404);
+  for (const route of ['balls', 'leaderboard', 'state']) await api.get(path + '/' + route).expect(404);
   await post('predictions', pick).expect(404);
   await post('chat', chat).expect(404);
   await api.post(path + '/ask').send(ask).expect(404);
@@ -261,6 +261,62 @@ it('lists only my predictions for the current cycle', async () => {
   }]);
   await pool.query('UPDATE matches SET cycle=2 WHERE id=$1', [id]);
   await api.get(url).set('Authorization', fan).expect(200, { predictions: [] });
+});
+
+it('reports current batters, bowler and innings scores as a read-only snapshot', async () => {
+  const url = path + '/state';
+  await api.get('/api/matches/unknown/state').expect(404);
+  await api.get(url + '?since=1').expect(400);
+  await api.get(url).expect(200, { state: {
+    status: 'live', cycle: 1, innings: 1, latest_seq: 0,
+    batters: [
+      { name: 'Arin Vale', runs: 0, balls: 0, on_strike: true },
+      { name: 'Niko Thorne', runs: 0, balls: 0, on_strike: false },
+    ],
+    bowler: { name: 'Rune Frost', overs: '0.0', runs: 0, wickets: 0 },
+    innings_scores: [{ innings: 1, team_id: 'tigers', runs: 0, wickets: 0, overs: '0.0' }],
+  } });
+
+  await pool.query(`
+    UPDATE matches SET cycle=2, innings=2, batting_team_id='lions', bowling_team_id='tigers',
+      runs=7, wickets=1, legal_balls=4, target=12, over_no=1, ball_in_over=4,
+      striker_id='lions-1', non_striker_id='lions-3', bowler_id='tigers-8', next_seq=9 WHERE id=$1;`, [id]);
+  await pool.query(`
+    INSERT INTO balls (match_id, cycle, seq, innings, over_no, ball_in_over, batter_id, bowler_id,
+      batting_team_id, batter_runs, extra_type, extra_runs, is_wicket, legal,
+      score_after, wickets_after, overs_after, created_at)
+    SELECT $1, cycle, seq, innings, 1, 0, batter, bowler, team, runs, extra, extra_runs, wicket, legal,
+      score, wkts, overs, now()
+    FROM (VALUES
+      (2,1,1,'tigers-1','lions-8','tigers',6,NULL,0,false,true,6,0,'0.1'),
+      (2,2,1,'tigers-1','lions-8','tigers',5,NULL,0,false,true,11,0,'0.2'),
+      (2,3,1,'tigers-2','lions-8','tigers',0,NULL,0,true,true,11,1,'0.3'),
+      (2,4,2,'lions-1','tigers-8','lions',4,NULL,0,false,true,4,0,'0.1'),
+      (2,5,2,'lions-1','tigers-8','lions',0,'wide',1,false,false,5,0,'0.1'),
+      (2,6,2,'lions-2','tigers-8','lions',0,NULL,0,true,true,5,1,'0.2'),
+      (2,7,2,'lions-1','tigers-8','lions',2,NULL,0,false,true,7,1,'0.3'),
+      (2,8,2,'lions-3','tigers-9','lions',0,NULL,0,false,true,7,1,'0.4'),
+      (1,100,2,'lions-1','tigers-8','lions',6,NULL,0,true,true,6,1,'0.1')
+    ) AS v(cycle, seq, innings, batter, bowler, team, runs, extra, extra_runs, wicket, legal, score, wkts, overs)`,
+  [id]);
+  const scores = [
+    { innings: 1, team_id: 'tigers', runs: 11, wickets: 1, overs: '0.3' },
+    { innings: 2, team_id: 'lions', runs: 7, wickets: 1, overs: '0.4' },
+  ];
+  // Wides are not balls faced; other cycles and other bowlers never leak in.
+  await api.get(url).expect(200, { state: {
+    status: 'live', cycle: 2, innings: 2, latest_seq: 8,
+    batters: [
+      { name: 'Zev Alder', runs: 6, balls: 2, on_strike: true },
+      { name: 'Soren Pike', runs: 0, balls: 1, on_strike: false },
+    ],
+    bowler: { name: 'Kavi Brook', overs: '0.3', runs: 7, wickets: 1 },
+    innings_scores: scores,
+  } });
+  await pool.query("UPDATE matches SET status='intermission' WHERE id=$1", [id]);
+  await api.get(url).expect(200, { state: {
+    status: 'intermission', cycle: 2, innings: 2, latest_seq: 8, batters: [], bowler: null, innings_scores: scores,
+  } });
 });
 
 it('returns the last 50 chat messages oldest first with the sender name', async () => {

@@ -1,39 +1,84 @@
-import { ballLabel, ballOutcome } from './feed.js';
+import BallChip from './BallChip.jsx';
+import { ballLabel, ballOutcome, battingTeamName } from './feed.js';
+import { groupFeed } from './match.js';
+
+function OverSummary({ over, current }) {
+  if (current) return <span className="over-sum">This over · <span className="num">{over.runs}</span> so far</span>;
+  if (!over.whole) return <span className="over-sum">Earlier balls not shown</span>;
+  return (
+    <span className="over-sum">
+      <span className="num">{over.runs}</span> run{over.runs === 1 ? '' : 's'}
+      {over.wickets > 0 && <> · <span className="num">{over.wickets}</span> wkt{over.wickets === 1 ? '' : 's'}</>}
+    </span>
+  );
+}
 
 // The ball list is deliberately not a live region: a ball every three seconds would
 // flood a screen reader. Key moments are announced by <Announcer /> instead.
-export default function Feed({ feed, status, onRetry }) {
-  const items = [...feed.balls].reverse(); // newest first
-  const waiting = status === 'connecting' && items.length === 0;
+// Newest first, grouped by match, innings and over, at most FEED_LIMIT balls.
+export default function Feed({ feed, status, match }) {
+  const groups = groupFeed(feed.balls);
+  const waiting = status !== 'live' && groups.length === 0;
+  const cycles = [...new Set(groups.map(g => g.cycle))];
 
   return (
     <section className="feed" aria-labelledby="feed-heading">
-      <h2 id="feed-heading">Ball by ball</h2>
-      {status === 'reconnecting' && (
-        <div className="note error">
-          <p>Connection lost. Reconnecting from the last ball you saw…</p>
-          <button type="button" onClick={onRetry}>Retry now</button>
+      <h2 id="feed-heading" className="panel-title">Ball by ball</h2>
+      {waiting && (
+        <div className="feed-skeleton" role="status">
+          <p className="note-quiet">Loading recent balls…</p>
+          <span className="skeleton-row" /><span className="skeleton-row" /><span className="skeleton-row" />
         </div>
       )}
-      {waiting && <p role="status" className="note">Loading recent balls…</p>}
-      {status === 'live' && items.length === 0 && (
-        <p className="note">No balls yet. The next delivery appears here.</p>
+      {status === 'live' && groups.length === 0 && (
+        <div className="empty">
+          <p className="empty-title">No balls yet</p>
+          <p>The next delivery appears here as soon as it is bowled.</p>
+        </div>
       )}
-      <ol aria-label="Ball by ball commentary" className="balls">
-        {items.map(b => {
-          const out = ballOutcome(b);
-          return (
-            <li key={b.seq} data-seq={b.seq} className={`ball ${out.tone}`}>
-              <span className="ball-over">{ballLabel(b)}</span>
-              <span className="ball-text">
-                <strong>{b.bowler}</strong> to <strong>{b.batter}</strong>
-              </span>
-              <span className="ball-result">{out.text}</span>
-              {b.commentary && <p className="ball-commentary">{b.commentary.text}</p>}
-            </li>
-          );
-        })}
-      </ol>
+      {cycles.map(cycle => (
+        <section key={cycle} className="feed-match" aria-labelledby={`feed-match-${cycle}`}>
+          <h3 id={`feed-match-${cycle}`} className="feed-match-title">Match {cycle}</h3>
+          {groups.filter(g => g.cycle === cycle).map(inn => (
+            <section key={inn.key} className="feed-innings" aria-labelledby={`feed-inn-${inn.key}`}>
+              <h4 id={`feed-inn-${inn.key}`} className="feed-innings-title">
+                Innings {inn.innings}{match ? ` · ${battingTeamName(match, inn.cycle, inn.innings)} batting` : ''}
+              </h4>
+              <ol className="overs" aria-label={`Ball by ball commentary, innings ${inn.innings}`}>
+                {inn.overs.map((over, i) => (
+                  <li key={over.key} className="over">
+                    <h5 className="over-head">
+                      <span className="over-no">Over {over.over_no}</span>
+                      <span className="sr-only">, bowled by </span>
+                      <span className="over-bowler">{over.bowler}</span>
+                      <span className="sr-only">, </span>
+                      <OverSummary over={over} current={groups[0] === inn && i === 0 && over.legal < 6 && !feed.ended} />
+                    </h5>
+                    <ol className="balls" aria-label={`Over ${over.over_no} balls`}>
+                      {over.balls.map(b => {
+                        const out = ballOutcome(b);
+                        return (
+                          <li key={b.seq} data-seq={b.seq} className={`ball ball-${out.tone}`}>
+                            <span className="ball-no num">{ballLabel(b)}</span>
+                            <BallChip ball={b} decorative />
+                            <div className="ball-body">
+                              <p className="ball-line">
+                                <span className="ball-who">{b.bowler} to {b.batter}</span>
+                                <span className="ball-result">{out.text}</span>
+                              </p>
+                              {b.commentary && <p className="ball-commentary">{b.commentary.text}</p>}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ol>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ))}
+        </section>
+      ))}
     </section>
   );
 }

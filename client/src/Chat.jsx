@@ -19,7 +19,7 @@ const time = iso => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 };
 
-export default function Chat({ matchId, bus, resyncs }) {
+export default function Chat({ matchId, bus, resyncs, active = true }) {
   const { user } = useAuth();
   const id = useId();
   const [state, setState] = useState({ status: 'loading', messages: [] });
@@ -28,6 +28,9 @@ export default function Chat({ matchId, bus, resyncs }) {
   const [send, setSend] = useState({ busy: false, error: '' });
   const log = useRef(null);
   const stick = useRef(true);
+  const pinnedAt = useRef(0); // scrollTop we last set ourselves
+  const section = useRef(null);
+  const input = useRef(null);
 
   useBus(bus, message => {
     if (message.type !== 'chat') return;
@@ -45,11 +48,57 @@ export default function Chat({ matchId, bus, resyncs }) {
     return () => ctrl.abort();
   }, [matchId, resyncs, tries]);
 
-  // Follow new messages only while the reader is already at the bottom.
+  // Follow new messages only while the reader is at the bottom. A hidden panel has
+  // no height, so this also runs when the Chat tab is shown again.
+  const toNewest = () => {
+    const el = log.current;
+    if (!el || !stick.current) return;
+    el.scrollTop = el.scrollHeight;
+    pinnedAt.current = el.scrollTop;
+  };
+  useEffect(toNewest, [state.messages, active]);
+
+  // Scroll events arrive a frame late, after more messages may have rendered, so
+  // distance from the bottom alone is not proof the reader scrolled up. Only a move
+  // above where we pinned it is.
+  function onScroll(event) {
+    const el = event.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) stick.current = true;
+    else if (el.scrollTop < pinnedAt.current - 1) stick.current = false;
+  }
+
+  // The chat card is as tall as the visible screen under the sticky bars. While
+  // typing, line it up under the bars so the composer sits just above the phone
+  // keyboard, and keep it there as the keyboard opens or closes.
+  function alignToScreen() {
+    const rect = section.current?.getBoundingClientRect();
+    if (!rect?.height) return;
+    const sticky = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--sticky-h')) || 0;
+    const delta = rect.top - sticky - 8;
+    if (Math.abs(delta) > 2) window.scrollBy(0, delta);
+  }
+  // The log changes height when the keyboard opens, the composer shows an error or
+  // the tab is shown again. A reader at the bottom stays at the bottom.
   useEffect(() => {
     const el = log.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [state.messages]);
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => toNewest());
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return undefined;
+    const onResize = () => {
+      if (document.activeElement !== input.current) return;
+      alignToScreen();
+      toNewest();
+    };
+    vv.addEventListener('resize', onResize);
+    return () => vv.removeEventListener('resize', onResize);
+  }, []);
 
   async function submit(event) {
     event.preventDefault();
@@ -73,45 +122,62 @@ export default function Chat({ matchId, bus, resyncs }) {
   }
 
   return (
-    <section className="panel" aria-labelledby="chat-heading">
-      <h2 id="chat-heading">Fan chat</h2>
-      {state.status === 'loading' && <p role="status" className="note">Loading chat…</p>}
-      {state.status === 'error' && (
-        <div role="alert" className="note error">
-          <p>{loadError.chat}</p>
-          <button type="button" onClick={() => { setState({ status: 'loading', messages: [] }); setTries(t => t + 1); }}>Try again</button>
-        </div>
-      )}
-      {state.status === 'ready' && state.messages.length === 0 && (
-        <p className="note">No messages yet. Say hello.</p>
-      )}
-      <div
-        ref={log} className={`chat-log${state.messages.length ? '' : ' is-empty'}`} role="log" aria-live="polite" aria-relevant="additions"
-        aria-label="Chat messages" tabIndex={state.messages.length ? 0 : -1}
-        onScroll={e => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
-      >
-        <ul>
-          {state.messages.map(m => (
-            <li key={m.id}>
-              <strong>{m.user}</strong> <span className="time">{time(m.created_at)}</span>
-              <span className="chat-text">{m.text}</span>
-            </li>
-          ))}
-        </ul>
+    <section ref={section} className="chat" aria-labelledby="chat-heading">
+      <div className="section-head">
+        <h2 id="chat-heading" className="panel-title">Fan chat</h2>
+        <p className="section-sub">Keep it friendly. Messages are moderated.</p>
       </div>
-      {user ? (
-        <form onSubmit={submit} className="chat-form" noValidate>
-          <label htmlFor={`${id}-msg`}>Your message</label>
-          <div className="row nowrap">
-            <input id={`${id}-msg`} value={text} maxLength={300} onChange={e => setText(e.target.value)}
-              autoComplete="off" aria-describedby={send.error ? `${id}-err` : undefined} aria-invalid={Boolean(send.error)} />
-            <button type="submit" className="primary" disabled={send.busy}>{send.busy ? 'Sending…' : 'Send'}</button>
+      <div className="chat-frame">
+        <div className="chat-viewport">
+          <div
+            ref={log} className="chat-log" role="log" aria-live="polite" aria-relevant="additions"
+            aria-label="Chat messages" tabIndex={state.messages.length ? 0 : -1}
+            onScroll={onScroll}
+          >
+            <ul className="msgs">
+              {state.messages.map(m => (
+                <li key={m.id} className="msg">
+                  <span className="avatar" aria-hidden="true">{String(m.user).trim().charAt(0).toUpperCase() || '?'}</span>
+                  <div className="msg-body">
+                    <p className="msg-meta"><strong className="msg-user">{m.user}</strong> <span className="time">{time(m.created_at)}</span></p>
+                    <p className="msg-text">{m.text}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
-          {send.error && <p id={`${id}-err`} role="alert" className="field-error">{send.error}</p>}
-        </form>
-      ) : (
-        <LoginPrompt what="chat" />
-      )}
+          {state.status === 'loading' && <p role="status" className="chat-overlay">Loading chat…</p>}
+          {state.status === 'error' && (
+            <div role="alert" className="chat-overlay">
+              <p>{loadError.chat}</p>
+              <button type="button" className="btn btn-small" onClick={() => { setState({ status: 'loading', messages: [] }); setTries(t => t + 1); }}>Try again</button>
+            </div>
+          )}
+          {state.status === 'ready' && state.messages.length === 0 && (
+            <div className="chat-overlay">
+              <p className="empty-title">No messages yet</p>
+              <p>Say hello to the other fans.</p>
+            </div>
+          )}
+        </div>
+        <div className="chat-composer">
+          {user ? (
+            <form onSubmit={submit} className="chat-form" noValidate>
+              <label htmlFor={`${id}-msg`} className="sr-only">Your message</label>
+              <div className="inline-form">
+                <input id={`${id}-msg`} ref={input} value={text} maxLength={300} onChange={e => setText(e.target.value)}
+                  onFocus={() => { toNewest(); alignToScreen(); }}
+                  placeholder="Message the fans" autoComplete="off" enterKeyHint="send"
+                  aria-describedby={send.error ? `${id}-err` : undefined} aria-invalid={Boolean(send.error)} />
+                <button type="submit" className="btn btn-primary" disabled={send.busy}>{send.busy ? 'Sending…' : 'Send'}</button>
+              </div>
+              {send.error && <p id={`${id}-err`} role="alert" className="field-error">{send.error}</p>}
+            </form>
+          ) : (
+            <LoginPrompt what="chat" />
+          )}
+        </div>
+      </div>
     </section>
   );
 }

@@ -97,7 +97,7 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 5. **Over completes.** In the transaction that stores the sixth legal ball or the delivery ending the innings, mark only the over's `locked` predictions `scored`. Set `actual_runs`, `points` and `scored_at`. At innings end also settle predictions for overs that never started. After commit broadcast `over_scored` for the played over and `leaderboard`.
 6. **Prediction request.** One transaction: lock the match row, check the target over has not started and the cycle matches, insert with status `open`. The unique key `(match_id, cycle, user_id, innings, over_no)` is the final guard against double predictions.
 7. **Chat.** Auth (fan or admin), then rate limit (5 messages per 10 s per user per match), then async moderation. Immediately reject whole-word English or common Hindi blocklist matches. Otherwise request LLM classification. If unavailable, invalid or failed, the blocklist result stands. Abuse returns 422 without storage or broadcast. Success inserts and broadcasts `chat`.
-8. **Ask.** Intent matcher maps the question to a supported intent. Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. Unsupported questions get a refusal.
+8. **Ask.** Intent matcher maps the question to a supported intent. Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. If phrasing has not finished within 1500 ms, the template answer is returned. Unsupported questions get a refusal.
 9. **Heartbeat.** Server pings every 15 s and terminates sockets with no pong by the next interval. Dead sockets are removed from the room on close.
 
 ### 3.3 Repo layout
@@ -223,7 +223,7 @@ P6.1 uses the Google Gemini API with `LLM_PROVIDER=google` or `gemini`. Use `non
 - Count every attempt before sending in `ai_usage` by model and UTC day, including retries, failures and timeouts. Enforce rolling limits across matches. A missing or nonpositive budget or RPM disables that model.
 - Start commentary requests only while a client is connected to the match and the ball is under 10 seconds old. Retry a Gemma HTTP 503 once after 300–800 ms of random jitter. Recheck freshness, room, breaker and limits before every attempt.
 - If Gemma fails, produces an ungrounded line or is unavailable, try Flash-Lite once only for a wicket, four, six, completed over, a batter reaching or crossing 50 or 100, or the end of an innings or match. Count only that batter's runs in the same innings and cycle. Otherwise use the template. Discard stale results.
-- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
+- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Ask also has a fixed 1500 ms phrasing deadline: past it the SQL template answer is returned and the late reply is discarded. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
 - Each model has its own breaker. Five consecutive failed requests open it for 30 seconds. Allow one trial after that interval. Success resets the failure count and closes the breaker. A failed trial opens it again. HTTP 429 also pauses only that model for `Retry-After` (seconds or HTTP date), defaulting to 60 seconds.
 - Both models may only rephrase a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Ask falls back to its SQL-derived answer. Unsupported questions never go to the provider.
 
@@ -262,6 +262,7 @@ Every route uses `zod` validation. Bad input returns 400 with `{"error":"..."}`.
 | POST | `/api/matches/:id/predictions` | fan or admin | `{innings,over,bucket}` | 201 `{"prediction":{...}}` | 400 invalid, 401, 404, 409 locked or duplicate |
 | GET | `/api/matches/:id/predictions` | fan or admin | | 200 `{"predictions":[{"id","cycle","innings","over_no","bucket","status","actual_runs","points","scored_at","created_at"}]}` (my predictions, current cycle, by innings then over) | 401, 404 |
 | GET | `/api/matches/:id/prediction-target` | none | | 200 `{"target":{"cycle","innings","over"}}`, or `{"target":null}` during intermission or after over 20 has started | 404 |
+| GET | `/api/matches/:id/state` | none | | 200 `{"state":{"status","cycle","innings","latest_seq","batters":[{"name","runs","balls","on_strike"}],"bowler":{"name","overs","runs","wickets"},"innings_scores":[{"innings","team_id","runs","wickets","overs"}]}}` | 400, 404 |
 | GET | `/api/matches/:id/leaderboard` | none | | 200 `{"leaderboard":[{"name","points"}]}` | 404 |
 | GET | `/api/matches/:id/chat` | none | | 200 `{"messages":[{"id","user","text","created_at"}]}` (last 50, oldest first, same fields as the `chat` WebSocket message) | 404 |
 | POST | `/api/matches/:id/chat` | fan or admin | `{text}` | 201 `{"message":{...}}` | 400, 401, 404, 422 abuse, 429 rate limit |
@@ -277,6 +278,8 @@ The two prediction 409s carry a machine-readable `code` beside `error`: `{"error
 `simulate` behaviour: generates one delivery immediately through the same transaction as the background simulator, broadcasts it, and returns it. The background simulator keeps running. Documented in README and ARCHITECTURE.md.
 
 GET balls includes nullable `commentary`, `commentary_source` and `commentary_model` on each ball. All three are null while the async write is pending. The source is `llm` or `template`. New LLM lines store the model name. Templates and pre-migration lines have a null model. The WebSocket message stays unchanged.
+
+`state` is additive and read-only, for the match screen hero. It reads one snapshot of the current cycle. `batters` are the striker then non-striker with runs and balls faced (wides are not balls faced) in the current innings, and `bowler` has the current bowler's legal-ball overs, runs conceded and wicket deliveries in that innings. During intermission `batters` is `[]` and `bowler` is null. `innings_scores` lists every innings of the cycle in order; while live, the current innings comes from the match row, even before its first ball. The client reloads it after live balls; the WebSocket message stays unchanged.
 
 Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the match data.","grounded":false}`.
 

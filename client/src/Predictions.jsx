@@ -77,6 +77,27 @@ export default function Predictions({ matchId, bus, resyncs }) {
     }
   });
 
+
+  // Remember each pick's last status so the open -> locked change can animate once.
+  const seen = useRef(new Map());
+  const [justLocked, setJustLocked] = useState(null);
+  useEffect(() => {
+    for (const p of mine.list) {
+      if (seen.current.get(p.id) === 'open' && p.status === 'locked') setJustLocked(p.id);
+      seen.current.set(p.id, p.status);
+    }
+  }, [mine.list]);
+
+  // The pick buttons disappear once a pick is saved, so focus moves to the saved pick.
+  const pickEl = useRef(null);
+  const focusPick = useRef(false);
+  useEffect(() => {
+    if (focusPick.current && pickEl.current) {
+      focusPick.current = false;
+      pickEl.current.focus();
+    }
+  });
+
   const t = target.value;
   const myPick = t && mine.list.find(p => p.innings === t.innings && p.over_no === t.over);
   const history = [...mine.list].reverse().slice(0, 5);
@@ -91,6 +112,7 @@ export default function Predictions({ matchId, bus, resyncs }) {
         points: prediction.points, scored_at: prediction.scored_at, created_at: prediction.created_at,
       }] }));
       setSubmit({ busy: false, error: '' });
+      focusPick.current = true;
     } catch (error) {
       setSubmit({ busy: false, error: predictionError(error) });
       if (error.status === 409) { loadTarget(); loadMine(); }
@@ -98,32 +120,51 @@ export default function Predictions({ matchId, bus, resyncs }) {
   }
 
   return (
-    <section className="panel" aria-labelledby="pred-heading">
-      <h2 id="pred-heading">Predict the over</h2>
-      {target.status === 'loading' && <p role="status" className="note">Loading the next over…</p>}
+    <section className="card-section" aria-labelledby="pred-heading">
+      <div className="section-head">
+        <h2 id="pred-heading" className="panel-title">Predict the over</h2>
+        <p className="section-sub">Exact range 10 points, next range 3.</p>
+      </div>
+      {target.status === 'loading' && (
+        <div role="status" className="buckets is-skeleton" aria-label="Loading the next over…">
+          <span /><span /><span />
+        </div>
+      )}
       {target.status === 'error' && (
-        <div role="alert" className="note error">
+        <div role="alert" className="notice notice-error">
           <p>Could not load the next over.</p>
-          <button type="button" onClick={loadTarget}>Try again</button>
+          <button type="button" className="btn btn-small" onClick={loadTarget}>Try again</button>
         </div>
       )}
       {target.status === 'ready' && !t && (
-        <p className="note">No over is open for predictions right now. The next match starts soon.</p>
+        <div className="empty">
+          <p className="empty-title">Predictions are closed</p>
+          <p>No over is open for predictions right now. The next match starts soon.</p>
+        </div>
       )}
       {t && (
         <>
-          <p>
+          <p className="pred-target">
             Next over: <strong>over {t.over}</strong> of innings {t.innings}. How many runs will it have?
-            Exact range 10 points, next range 3.
           </p>
           {myPick ? (
-            <p className="pick" role="status">
-              Your pick for over {t.over}: <strong>{label(myPick.bucket)} runs</strong>. {describe(myPick)}
-            </p>
+            <div role="status" ref={pickEl} tabIndex={-1} className="pick-wrap">
+              <div key={`${myPick.id}-${myPick.status}`}
+                className={`pick pick-${myPick.status}${justLocked === myPick.id && myPick.status === 'locked' ? ' just-locked' : ''}`}>
+                <StatusIcon status={myPick.status} />
+                <p className="pick-text">
+                  Your pick for over {t.over}: <strong>{label(myPick.bucket)} runs</strong>. {describe(myPick)}
+                </p>
+              </div>
+            </div>
           ) : !user ? (
             <>
               <div className="buckets" role="group" aria-label={`Runs in over ${t.over}`}>
-                {BUCKETS.map(([value, text]) => <button key={value} type="button" disabled>{text}</button>)}
+                {BUCKETS.map(([value, text]) => (
+                  <button key={value} type="button" className="bucket" disabled>
+                    <span className="bucket-range num">{text}</span><span className="bucket-unit" aria-hidden="true">runs</span>
+                  </button>
+                ))}
               </div>
               <LoginPrompt what="predict" />
             </>
@@ -132,36 +173,61 @@ export default function Predictions({ matchId, bus, resyncs }) {
               <legend className="sr-only">Runs in over {t.over}</legend>
               <div className="buckets">
                 {BUCKETS.map(([value, text]) => (
-                  <button key={value} type="button" onClick={() => pick(value)} aria-label={`${text} runs`}>{text}</button>
+                  <button key={value} type="button" className="bucket" onClick={() => pick(value)} aria-label={`${text} runs`}>
+                    <span className="bucket-range num">{text}</span><span className="bucket-unit" aria-hidden="true">runs</span>
+                  </button>
                 ))}
               </div>
             </fieldset>
           )}
         </>
       )}
-      {submit.error && <p role="alert" className="note error">{submit.error}</p>}
-      {user && mine.status === 'loading' && <p role="status" className="note">Loading your predictions…</p>}
+      {submit.error && <p role="alert" className="notice notice-error">{submit.error}</p>}
+      {user && mine.status === 'loading' && <p role="status" className="note-quiet">Loading your predictions…</p>}
       {user && mine.status === 'error' && (
-        <div role="alert" className="note error">
+        <div role="alert" className="notice notice-error">
           <p>{loadError.predictions}</p>
-          <button type="button" onClick={loadMine}>Try again</button>
+          <button type="button" className="btn btn-small" onClick={loadMine}>Try again</button>
         </div>
       )}
       {user && mine.status === 'ready' && history.length === 0 && (
-        <p className="note">You have not predicted any overs this match yet.</p>
+        <p className="note-quiet">You have not predicted any overs this match yet.</p>
       )}
       {user && history.length > 0 && (
         <>
-          <h3>Your predictions</h3>
+          <h3 className="sub-title">Your predictions</h3>
           <ul className="picks">
             {history.map(p => (
-              <li key={p.id}>
-                <strong>Over {p.over_no}</strong> (innings {p.innings}): {label(p.bucket)} runs. {describe(p)}
+              <li key={p.id} className={`picks-row pick-${p.status}`}>
+                <StatusIcon status={p.status} />
+                <span className="picks-text">
+                  <strong>Over {p.over_no}</strong> (innings {p.innings}): {label(p.bucket)} runs. {describe(p)}
+                </span>
+                {p.status === 'scored' && <span className="picks-points num" aria-hidden="true">+{p.points}</span>}
               </li>
             ))}
           </ul>
         </>
       )}
     </section>
+  );
+}
+
+// Open: unlocked padlock. Locked: closed padlock. Scored: tick. Text always says the same.
+function StatusIcon({ status }) {
+  return (
+    <span className={`status-icon status-${status}`} aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" focusable="false">
+        {status === 'scored' ? (
+          <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        ) : (
+          <>
+            <path className="shackle" d={status === 'open' ? 'M8 11V7a4 4 0 0 1 7.6-1.7' : 'M8 11V7a4 4 0 0 1 8 0v4'}
+              fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            <rect x="5" y="11" width="14" height="10" rx="2.5" fill="currentColor" />
+          </>
+        )}
+      </svg>
+    </span>
   );
 }
