@@ -112,6 +112,13 @@ it('returns 404 for every route on an unknown match', async () => {
   await post('simulate', {}, admin).expect(404);
 });
 
+it('returns 400 for an invalid prediction bucket', async () => {
+  for (const bucket of ['invalid', '0-6', '11', '', 5, null]) {
+    const res = await post('predictions', { ...pick, bucket }).expect(400);
+    expect(res.body).toEqual({ error: expect.any(String) });
+  }
+});
+
 it('lists matches, simulates through tick, pages balls and rejects intermission', async () => {
   const list = await api.get('/api/matches').expect(200);
   expect(list.body.matches.some(m => m.id === id)).toBe(true);
