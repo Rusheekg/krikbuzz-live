@@ -197,6 +197,7 @@ Indexes:
 
 - **Legal ball:** not a wide and not a no-ball. Only legal balls count toward overs.
 - **Over:** 6 legal balls. `over_no` starts at 1.
+- **Bowling rotation:** At most four overs per bowler per innings, never consecutive. Players 8 through 11 rotate through over 16, then all-rounders 6 and 7 alternate. Derive the bowler from the over on every tick, including the next delivery of a legacy fifth over. Preserve historical deliveries.
 - **Runs per ball:** `batter_runs + extra_runs`.
 - **Scoreboard:** runs, wickets, overs as `overs.balls` (e.g. `12.4`), run rate `runs * 6 / legal_balls`.
 - **Innings 1 end:** 10 wickets, or 20 overs complete.
@@ -221,9 +222,11 @@ P6.1 uses the Google Gemini API with `LLM_PROVIDER=google` or `gemini`. Use `non
 | `LLM_SECONDARY_MODEL=gemini-3.5-flash-lite` | Ask, moderation and eligible commentary fallback | `LLM_SECONDARY_RPM` total, at most half rounded down for commentary | `LLM_SECONDARY_DAILY_BUDGET` total, final `LLM_SECONDARY_RESERVED` calls for Ask and moderation only |
 
 - Count every attempt before sending in `ai_usage` by model and UTC day, including retries, failures and timeouts. Enforce rolling limits across matches. A missing or nonpositive budget or RPM disables that model.
+- Reserve the last quarter (rounded up) of each model's commentary RPM and daily allowance for wickets, fours and sixes. Apply this inside the existing model caps and Flash-Lite reservations. Use consistent participant order per outcome, supply permitted vocabulary, and check the outcome as well as names, numbers and vocabulary.
+- Count commentary misses by model and reason, including skipped jobs and unsuccessful attempts before retry. Log the first of each pair per minute and a summary after each active minute. Exclude prompts, responses, credentials and user data.
 - Start commentary requests only while a client is connected to the match and the ball is under 10 seconds old. Retry a Gemma HTTP 503 once after 300–800 ms of random jitter. Recheck freshness, room, breaker and limits before every attempt.
 - If Gemma fails, produces an ungrounded line or is unavailable, try Flash-Lite once only for a wicket, four, six, completed over, a batter reaching or crossing 50 or 100, or the end of an innings or match. Count only that batter's runs in the same innings and cycle. Otherwise use the template. Discard stale results.
-- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Ask also has a fixed 1500 ms phrasing deadline: past it the SQL template answer is returned and the late reply is discarded. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
+- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Cap commentary requests at the remaining ten-second freshness window. On wickets, fours and sixes leave up to three seconds for Flash-Lite (at most half the remaining time and at most one request timeout). Ask also has a fixed 1500 ms phrasing deadline: past it the SQL template answer is returned and the late reply is discarded. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
 - Each model has its own breaker. Five consecutive failed requests open it for 30 seconds. Allow one trial after that interval. Success resets the failure count and closes the breaker. A failed trial opens it again. HTTP 429 also pauses only that model for `Retry-After` (seconds or HTTP date), defaulting to 60 seconds.
 - Both models may only rephrase a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Ask falls back to its SQL-derived answer. Unsupported questions never go to the provider.
 
@@ -337,6 +340,7 @@ Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the ma
 - Secret-history check (gitleaks) before submit.
 - CI runs install, lint, and tests on every push.
 - Accessibility: labelled inputs, focus states, contrast checked, keyboard path through predictions and chat. The full ball feed is not a live region. A separate polite region announces only wickets, fours, sixes, over ends and match results, and never replayed history. Connection status changes and chat (`role="log"`) are polite live regions.
+- While the feed cursor is behind the scoreboard snapshot, show loading in place of empty ball lists. Show an empty innings only when caught up with no deliveries in that innings.
 - Client auth: the token and user are stored in `localStorage` (key `krikbuzz.auth`) so login survives a refresh, are never logged, and are removed on logout. A 401 on a call that sent a token clears them and opens the log in form without leaving or resetting the live match view.
 
 ---

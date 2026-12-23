@@ -38,6 +38,13 @@ function swapStrike(state) {
   [state.striker_id, state.non_striker_id] = [state.non_striker_id, state.striker_id];
 }
 
+// Keep the original first 16 overs so any existing innings can resume
+// without a new rotation colliding with the overs already bowled.
+function bowlerFor(team, over) {
+  const player = over <= 16 ? 8 + (over - 1) % 4 : 6 + (over - 17) % 2;
+  return team + '-' + player;
+}
+
 function applyDelivery(state, delivery) {
   state.runs += delivery.batter_runs + delivery.extra_runs;
   if (delivery.legal) {
@@ -65,9 +72,8 @@ function applyDelivery(state, delivery) {
   if (delivery.batter_runs % 2) swapStrike(state);
   if (state.ball_in_over === 6) {
     swapStrike(state);
-    // Rotate the four specialist bowlers in seeded squad order.
-    state.bowler_id = `${state.bowling_team_id}-${8 + state.over_no % 4}`;
     state.over_no++;
+    state.bowler_id = bowlerFor(state.bowling_team_id, state.over_no);
     state.ball_in_over = 0;
   }
   return scoreboard;
@@ -99,6 +105,8 @@ export async function tick(matchId, { manual = false } = {}) {
       startInnings(state, 1);
     }
 
+    // A legacy row may already point at a specialist's fifth over.
+    state.bowler_id = bowlerFor(state.bowling_team_id, state.over_no);
     const delivery = nextDelivery(state);
     // Keep the delivered ball's participants and position across innings changes.
     const before = { ...state };

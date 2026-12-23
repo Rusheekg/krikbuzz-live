@@ -18,7 +18,7 @@ function OverSummary({ over, current }) {
 // Newest first, grouped by match, innings and over, at most FEED_LIMIT balls.
 export default function Feed({ feed, status, match }) {
   const groups = groupFeed(feed.balls);
-  const waiting = status !== 'live' && groups.length === 0;
+  const waiting = groups.length === 0 && (status !== 'live' || feed.lastSeq < feed.scoreSeq);
   const cycles = [...new Set(groups.map(g => g.cycle))];
 
   return (
@@ -30,7 +30,7 @@ export default function Feed({ feed, status, match }) {
           <span className="skeleton-row" /><span className="skeleton-row" /><span className="skeleton-row" />
         </div>
       )}
-      {status === 'live' && groups.length === 0 && (
+      {!waiting && groups.length === 0 && (
         <div className="empty">
           <p className="empty-title">No balls yet</p>
           <p>The next delivery appears here as soon as it is bowled.</p>

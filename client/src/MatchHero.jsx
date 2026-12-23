@@ -142,6 +142,8 @@ export default function MatchHero({ match, model, ended, details, moment }) {
             <ol className="chips-row" aria-labelledby="last-six-label">
               {model.lastSix.map(b => <li key={b.seq}><BallChip ball={b} fresh={moment?.seq === b.seq} /></li>)}
             </ol>
+          ) : model.loadingBalls ? (
+            <p className="players-note" role="status">Loading recent balls...</p>
           ) : <p className="players-note">No balls yet this innings.</p>}
         </div>
       )}

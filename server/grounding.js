@@ -32,6 +32,12 @@ export function grounded(line, fact, names, vocabulary) {
 }
 
 export async function rephrase(kind, fact, names, vocabulary, llm = generate, options) {
-  const line = await llm(kind, instruction, fact, options);
-  return grounded(line?.text, fact, names, vocabulary) ? line : null;
+  const prompt = kind === 'commentary'
+    ? instruction + ' Keep the outcome explicit. Use only the words in the fact, simple connecting words and these alternatives: ' +
+      vocabulary + '. Use only commas, periods and exclamation marks for punctuation.'
+    : instruction;
+  const line = await llm(kind, prompt, fact, options);
+  if (!line || grounded(line.text, fact, names, vocabulary)) return line;
+  options?.onMiss?.(line.model, 'validation');
+  return null;
 }

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import './testSchema.js';
 import { pool } from '../server/db.js';
+import { nextDelivery } from '../server/sim.js';
 import { createLLM } from '../server/ai.js';
-import { createCommentaryQueue, template } from '../server/commentary.js';
+import { createCommentaryQueue, createFallbackLog, template } from '../server/commentary.js';
 import { answerQuestion } from '../server/ask.js';
 import { isAbusive } from '../server/moderation.js';
 
@@ -280,4 +281,93 @@ it('checks whole words first, respects classification and falls back on errors o
   expect(await isAbusive('Classy shot!', llm)).toBe(false);
   expect(await isAbusive('Great game!', llm)).toBe(false);
   expect(await isAbusive('That was close', llm)).toBe(false);
+});
+
+it('counts suppressed fallback events without logging ball data or provider bodies', async () => {
+  const log = vi.fn();
+  const onMiss = createFallbackLog(log);
+  const request = vi.fn(() => response('untrusted content')).mockResolvedValueOnce(unavailable(503))
+    .mockResolvedValueOnce(unavailable(429));
+  const llm = createLLM(env, request, async () => {});
+  vi.useFakeTimers({ toFake: ['setTimeout'] });
+  try {
+    const run = () => new Promise(resolve => {
+      createCommentaryQueue({ llm, onMiss, connected: () => true, write: async () => resolve() })(ball);
+    });
+    await run();
+    await run();
+    expect(log).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(60000);
+    expect(log).toHaveBeenLastCalledWith('Commentary fallback counts', {
+      [env.LLM_MODEL + '/503']: 1, [env.LLM_MODEL + '/429']: 2,
+      [env.LLM_SECONDARY_MODEL + '/validation']: 2,
+    });
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/Arin|Rune|dummy|untrusted|Rephrase/);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([['LLM_RPM', 'rpm'], ['LLM_DAILY_BUDGET_REQUESTS', 'budget']])(
+  'protects key deliveries when ordinary balls hit the %s threshold', async (key, reason) => {
+    const onMiss = vi.fn();
+    const llm = createLLM({ ...env, [key]: '4' }, () => response());
+    for (let i = 0; i < 4; i++) await llm('commentary', '', '', { priority: false, onMiss });
+    expect(onMiss).toHaveBeenCalledWith(env.LLM_MODEL, reason);
+    expect(await comment(llm)).toEqual([good, 'llm', env.LLM_MODEL]);
+    expect(await usage()).toEqual({ [env.LLM_MODEL]: 4 });
+  });
+
+it('rejects a missing wicket and reports skipped, timeout and validation separately', async () => {
+  const onMiss = vi.fn();
+  const request = vi.fn(() => response('Rune Frost and Arin Vale.'))
+    .mockRejectedValueOnce(new DOMException('private', 'TimeoutError'));
+  const llm = createLLM(env, request);
+  const run = connected => new Promise(resolve => {
+    createCommentaryQueue({ llm, onMiss, connected: () => connected, write: async (_, t, s) => resolve(s) })(
+      { ...ball, batter_runs: 0, is_wicket: true });
+  });
+  expect(await run(false)).toBe('template');
+  expect(await run(true)).toBe('template');
+  expect(onMiss.mock.calls).toEqual([[env.LLM_MODEL, 'skipped'], [env.LLM_MODEL, 'timeout'],
+    [env.LLM_SECONDARY_MODEL, 'validation']]);
+});
+
+it('leaves time for the secondary after a slow 503', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(0);
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const request = vi.fn(() => response()).mockImplementationOnce(() => {
+    now.mockReturnValue(3900);
+    return unavailable(503);
+  });
+  const llm = createLLM({ ...env, LLM_TIMEOUT_MS: '4000' }, request, async () => now.mockReturnValue(4500));
+  expect(await comment(llm)).toEqual([good, 'llm', env.LLM_MODEL]);
+  expect(timeout.mock.calls).toEqual([[4000], [2750]]);
+});
+
+it('keeps every wicket and boundary in a 40-ball healthy replay at three-second intervals', async () => {
+  const now = vi.spyOn(Date, 'now');
+  const request = vi.fn((_, { body }) => {
+    const fact = JSON.parse(JSON.parse(body).contents[0].parts[0].text);
+    return response(fact.replace(' hits ', ' scores ').replace(' dismisses ', ' removes '));
+  });
+  const llm = createLLM({ ...env, LLM_RPM: '24', LLM_SECONDARY_RPM: '8' }, request);
+  let highlights = 0;
+  let written = 0;
+  let legal = 0;
+  for (let seq = 1; seq <= 40; seq++) {
+    now.mockReturnValue(seq * 3000);
+    const delivery = nextDelivery({ cycle: 1, next_seq: seq });
+    if (delivery.legal) legal++;
+    const [, source] = await comment(llm, {
+      ...ball, ...delivery, seq, overEnded: delivery.legal && legal % 6 === 0,
+    });
+    if (source === 'llm') written++;
+    if (delivery.is_wicket || [4, 6].includes(delivery.batter_runs)) {
+      highlights++;
+      expect(source).toBe('llm');
+    }
+  }
+  expect(highlights).toBe(9);
+  expect(written).toBeGreaterThanOrEqual(36);
 });

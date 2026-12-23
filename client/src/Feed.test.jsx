@@ -2,7 +2,9 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import Feed from './Feed.jsx';
 import ScoreBar from './ScoreBar.jsx';
-import { emptyFeed } from './feed.js';
+import MatchHero from './MatchHero.jsx';
+import { heroModel } from './match.js';
+import { emptyFeed, feedReducer } from './feed.js';
 
 const ball = (seq, extra = {}) => ({
   seq, cycle: 1, innings: 1, over_no: 1, ball_in_over: seq, batter: 'Arin Vale', bowler: 'Zev Alder',
@@ -79,4 +81,26 @@ describe('ScoreBar', () => {
     fireEvent.click(screen.getByRole('button', { name: /retry now/i }));
     expect(onRetry).toHaveBeenCalledOnce();
   });
+});
+
+it('waits for replay even after socket open, and shows empty only for a new innings', () => {
+  const initial = feedReducer(emptyFeed, { type: 'init', match: {
+    ...match, latest_seq: 42, legal_balls: 40, runs: 70, wickets: 2,
+  } });
+  function view(feed) {
+    return <>
+      <MatchHero match={match} model={heroModel(match, feed, null)} />
+      <Feed feed={feed} status="live" />
+    </>;
+  }
+  const { rerender } = render(view(initial));
+  expect(screen.queryByText(/no balls yet/i)).toBeNull();
+  expect(screen.getAllByText(/loading recent balls/i)).toHaveLength(2);
+  const loaded = feedReducer(initial, { type: 'rows', rows: [ball(42)] });
+  rerender(view(loaded));
+  expect(screen.queryByText(/loading recent balls/i)).toBeNull();
+  expect(screen.getByRole('list', { name: /last 6 balls/i })).toBeInTheDocument();
+  rerender(view({ ...loaded, scoreMeta: { cycle: 1, innings: 2 },
+    scoreboard: { ...loaded.scoreboard, runs: 0, wickets: 0, overs: '0.0' } }));
+  expect(screen.getByText(/no balls yet this innings/i)).toBeInTheDocument();
 });

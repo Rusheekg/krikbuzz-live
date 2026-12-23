@@ -2,15 +2,38 @@ import { pool } from './db.js';
 import { rephrase } from './grounding.js';
 import { broadcast, hasClients, messages } from './hub.js';
 
+export function createFallbackLog(log = console.warn) {
+  const counts = new Map();
+  function summarize() {
+    log('Commentary fallback counts', Object.fromEntries(counts));
+    counts.clear();
+  }
+  return (model, reason) => {
+    if (!counts.size) setTimeout(summarize, 60_000).unref();
+    const key = model + '/' + reason;
+    const count = (counts.get(key) ?? 0) + 1;
+    counts.set(key, count);
+    if (count === 1) log('Commentary fallback', { model, reason });
+  };
+}
+
+const fallbackLog = createFallbackLog();
+const primary = process.env.LLM_MODEL ?? 'gemma-4-26b-a4b-it';
+
+const extraTypes = { wide: 'wide', noball: 'no ball', bye: 'bye', legbye: 'leg bye' };
+
 function delivery({ seq, batter, bowler, is_wicket, extra_type, extra_runs, batter_runs }) {
   function choose(vocabulary, ...lines) {
-    return { fact: lines[Number(seq) % lines.length], vocabulary };
+    // Give the model the same participant order on every delivery of a
+    // given kind, while retaining all three deterministic fallback variants.
+    const fact = is_wicket || extra_type ? lines[0] : lines[2];
+    return { fact, template: lines[Number(seq) % lines.length], vocabulary };
   }
   if (is_wicket) return choose('wicket dismisses dismissed out gets removes falls takes strikes gone',
     `${bowler} dismisses ${batter}!`, `${batter} is out to ${bowler}!`,
     `Wicket for ${bowler}! ${batter} is gone.`);
   if (extra_type) {
-    const type = { wide: 'wide', noball: 'no ball', bye: 'bye', legbye: 'leg bye' }[extra_type];
+    const type = extraTypes[extra_type];
     const runs = `${extra_runs} extra run${extra_runs === 1 ? '' : 's'}`;
     return choose('concedes bowls delivers sends gives away adds called ruled goes down as costing costs',
       `${bowler} bowls a ${type}, ${runs}.`, `${runs} as ${bowler} delivers a ${type}.`,
@@ -20,10 +43,10 @@ function delivery({ seq, batter, bowler, is_wicket, extra_type, extra_runs, batt
     `Dot ball from ${bowler} to ${batter}.`, `${bowler} keeps ${batter} quiet. No run.`,
     `${batter} faces ${bowler} for no run.`);
   const runs = `${batter_runs} run${batter_runs === 1 ? '' : 's'}`;
-  const scoring = 'off takes gets adds earns scores picks up collects makes finds hits';
+  const scoring = 'run runs off takes gets adds earns scores picks up collects makes finds hits';
   if (batter_runs === 4 || batter_runs === 6) {
     const shot = batter_runs === 4 ? 'finds the boundary' : 'clears the ropes';
-    return choose(scoring + ' boundary ropes smashes strikes',
+    return choose(scoring + (batter_runs === 4 ? ' boundary' : ' ropes clears') + ' smashes strikes blasts cracks slams belts',
       `${batter} ${shot} for ${runs} off ${bowler}!`,
       `${runs} off ${bowler} as ${batter} ${shot}!`,
       `${batter} hits ${runs} off ${bowler}!`);
@@ -33,7 +56,17 @@ function delivery({ seq, batter, bowler, is_wicket, extra_type, extra_runs, batt
 }
 
 export function template(ball) {
-  return delivery(ball).fact;
+  return delivery(ball).template;
+}
+
+// A name and vocabulary match alone cannot prove a wicket or a dot.
+function hasOutcome(ball, text) {
+  const words = text.replace(ball.batter, '').replace(ball.bowler, '').toLowerCase();
+  if (ball.is_wicket) return /\b(wicket|dismisses|removes|gets)\b/.test(words);
+  if (ball.extra_type) {
+    return words.includes(extraTypes[ball.extra_type]);
+  }
+  return ball.batter_runs > 0 || /\b(dot|no runs?|scoreless)\b/.test(words);
 }
 
 async function highlight(ball) {
@@ -57,26 +90,39 @@ async function storeLine(ball, text, source, model = null) {
   if (rowCount) broadcast(match_id, messages.commentary(Number(seq), text, source), Number(seq));
 }
 
-export function createCommentaryQueue({ connected = hasClients, write = storeLine, llm } = {}) {
+export function createCommentaryQueue({ connected = hasClients, write = storeLine, llm, onMiss = fallbackLog } = {}) {
   const waiting = [];
   let active = 0;
 
   async function run(ball) {
-    const { fact, vocabulary } = delivery(ball);
+    const { fact, vocabulary, template: fallbackText } = delivery(ball);
+    const priority = ball.is_wicket || [4, 6].includes(ball.batter_runs);
     const names = ball.extra_type ? [ball.bowler] : [ball.batter, ball.bowler];
     const expires = new Date(ball.created_at).getTime() + 10_000;
     const canAttempt = () => Date.now() < expires && connected(ball.match_id);
-    const attempt = fallback => rephrase('commentary', fact, names, vocabulary, llm, { fallback, canAttempt });
+    async function attempt(fallback) {
+      const line = await rephrase('commentary', fact, names, vocabulary, llm, {
+        fallback, canAttempt, priority, expires, onMiss,
+      });
+      if (!line || hasOutcome(ball, line.text)) return line;
+      onMiss(line.model, 'validation');
+      return null;
+    }
     let line;
     try {
       if (canAttempt()) line = await attempt(false);
+      else onMiss(primary, 'skipped');
       if (!line && canAttempt() && await highlight(ball) && canAttempt()) line = await attempt(true);
     } catch {
       // Even if a milestone lookup fails, finish the ball with its template.
+      onMiss(primary, 'skipped');
       line = null;
     }
     if (line && Date.now() < expires) await write(ball, line.text, 'llm', line.model);
-    else await write(ball, fact, 'template');
+    else {
+      if (line) onMiss(line.model, 'timeout');
+      await write(ball, fallbackText, 'template');
+    }
   }
 
   function failed() {
@@ -93,6 +139,7 @@ export function createCommentaryQueue({ connected = hasClients, write = storeLin
 
   return ball => {
     if (!connected(ball.match_id) || waiting.length >= 200) {
+      onMiss(primary, 'skipped');
       write(ball, template(ball), 'template').catch(failed);
     } else if (active < 2) start(ball);
     else waiting.push(ball);
@@ -114,7 +161,10 @@ export async function recoverCommentary() {
       WHERE b.id>$1 AND b.id<=$2 AND b.commentary IS NULL
       ORDER BY b.id LIMIT 200`, [after, last]);
     if (!rows.length) break;
-    for (const ball of rows) await storeLine(ball, template(ball), 'template');
+    for (const ball of rows) {
+      fallbackLog(primary, 'skipped');
+      await storeLine(ball, template(ball), 'template');
+    }
     after = rows.at(-1).id;
   }
 }

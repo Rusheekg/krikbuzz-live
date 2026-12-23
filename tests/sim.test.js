@@ -171,3 +171,37 @@ it('runs the loop on an injected interval', async () => {
   await new Promise(resolve => setTimeout(resolve, 60));
   expect(await sequences()).toEqual(stopped);
 });
+
+it('limits every bowler to four nonconsecutive overs across full innings', async () => {
+  // These deterministic cycles reach 120 legal balls without being bowled out.
+  for (const cycle of [2, 3, 4]) {
+    await pool.query(`UPDATE matches SET cycle=$2, status='live', innings=1,
+      batting_team_id='tigers', bowling_team_id='lions', striker_id='tigers-1',
+      non_striker_id='tigers-2', bowler_id='lions-8', target=NULL,
+      over_no=1, ball_in_over=0, legal_balls=0, runs=0, wickets=0 WHERE id=$1`, [id, cycle]);
+    const overs = new Map();
+    let legal = 0;
+    while (legal < 120) {
+      const { ball } = await tick(id);
+      expect(ball.innings).toBe(1);
+      const prior = overs.get(ball.over_no);
+      if (prior) expect(ball.bowler_id).toBe(prior);
+      expect(ball.bowler_id).not.toBe(overs.get(ball.over_no - 1));
+      overs.set(ball.over_no, ball.bowler_id);
+      if (ball.legal) legal++;
+    }
+    expect(overs.size).toBe(20);
+    const bowlers = [...overs.values()];
+    for (const bowler of new Set(bowlers)) {
+      expect(bowlers.filter(b => b === bowler).length).toBeLessThanOrEqual(4);
+    }
+  }
+}, 30000);
+
+it.each([17, 18, 19, 20])('replaces an exhausted legacy bowler mid-over %i', async over => {
+  await pool.query(`UPDATE matches SET over_no=$2, legal_balls=($2-1)*6+3,
+    ball_in_over=3, bowler_id=$3 WHERE id=$1`, [id, over, 'lions-' + (over - 9)]);
+  const { ball } = await tick(id);
+  expect(ball.bowler_id).toBe(over % 2 ? 'lions-6' : 'lions-7');
+  expect((await state()).bowler_id).toBe(ball.bowler_id);
+});

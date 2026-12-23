@@ -74,6 +74,7 @@ export function heroModel(match, feed, state) {
     batters: current ? state.batters : null,
     bowler: current ? state.bowler : null,
     lastSix,
+    loadingBalls: feed.lastSeq < feed.scoreSeq,
   };
 }
 

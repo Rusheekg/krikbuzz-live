@@ -28,27 +28,36 @@ function modelGate(model, rpm, budget, reserved = 0, commentaryRpm = rpm) {
   let pausedUntil = 0;
   let probing = false;
 
-  function available(commentary) {
+  function blocked(commentary, priority) {
     const now = Date.now();
-    if (probing || now < openUntil || now < pausedUntil) return false;
+    if (now < pausedUntil) return '429';
+    if (probing || now < openUntil) return 'skipped';
     while (starts.length && starts[0].time <= now - minute) starts.shift();
-    return starts.length < rpm &&
-      (!commentary || starts.filter(start => start.commentary).length < commentaryRpm);
+    if (!Number.isSafeInteger(rpm) || starts.length >= rpm) return 'rpm';
+    if (commentary) {
+      const used = starts.filter(start => start.commentary).length;
+      // Leave headroom for a burst of wickets and boundaries.
+      const cap = priority ? commentaryRpm : Math.floor(commentaryRpm * 0.75);
+      if (used >= cap) return 'rpm';
+    }
   }
 
-  async function admit(commentary, canAttempt) {
-    const limit = commentary ? budget - reserved : budget;
-    if (!model || !Number.isSafeInteger(budget) || !Number.isSafeInteger(rpm) ||
-        !Number.isSafeInteger(limit) || limit <= 0 || limit > budget ||
-        !available(commentary) || !canAttempt()) return false;
-
+  async function admit(commentary, priority, canAttempt) {
+    let limit = commentary ? budget - reserved : budget;
+    if (!model || !canAttempt()) return 'skipped';
+    if (!Number.isSafeInteger(budget) || !Number.isSafeInteger(limit) ||
+        limit <= 0 || limit > budget) return 'budget';
+    if (commentary && !priority) limit -= Math.ceil(limit / 4);
+    if (!limit) return 'budget';
+    const reason = blocked(commentary, priority);
+    if (reason) return reason;
     const day = await reserve(model, limit);
-    if (!day) return false;
-    // A concurrent request may have taken the last RPM slot, started the
-    // single probe or opened the breaker while PostgreSQL was reserving.
-    if (!available(commentary) || !canAttempt()) {
+    if (!day) return 'budget';
+    // Recheck after the asynchronous reservation, releasing unused quota.
+    const denied = blocked(commentary, priority) || (!canAttempt() && 'skipped');
+    if (denied) {
       await pool.query('UPDATE ai_usage SET llm_calls=llm_calls-1 WHERE day=$1 AND model=$2', [day, model]);
-      return false;
+      return denied;
     }
     probing = openUntil !== 0;
     starts.push({ time: Date.now(), commentary });
@@ -70,7 +79,7 @@ function modelGate(model, rpm, budget, reserved = 0, commentaryRpm = rpm) {
     }
   }
 
-  return { model, admit, finish, available };
+  return { model, admit, finish, blocked };
 }
 
 async function readLine(response) {
@@ -91,11 +100,17 @@ export function createLLM(env = process.env, request = fetch, delay = sleep) {
   const secondary = modelGate(env.LLM_SECONDARY_MODEL ?? 'gemini-3.5-flash-lite',
     rpm, Number(env.LLM_SECONDARY_DAILY_BUDGET), Number(env.LLM_SECONDARY_RESERVED), Math.floor(rpm / 2));
 
-  return async function generate(kind, instruction, data, { fallback = false, canAttempt = () => true } = {}) {
+  return async function generate(kind, instruction, data, {
+    fallback = false, canAttempt = () => true, priority = true, onMiss, expires = Infinity,
+  } = {}) {
     const commentary = kind === 'commentary';
     const gate = commentary && !fallback ? primary : secondary;
     const timeout = kind === 'moderation' ? 2000 : Number(env.LLM_TIMEOUT_MS ?? 2000);
-    if (!enabled || !Number.isSafeInteger(timeout) || timeout <= 0) return null;
+    const miss = reason => {
+      onMiss?.(gate.model, reason);
+      return null;
+    };
+    if (!enabled || !Number.isSafeInteger(timeout) || timeout <= 0) return miss('skipped');
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
       encodeURIComponent(gate.model) + ':generateContent';
     const headers = { 'Content-Type': 'application/json', 'x-goog-api-key': LLM_API_KEY };
@@ -111,23 +126,32 @@ export function createLLM(env = process.env, request = fetch, delay = sleep) {
     for (let attempt = 0; attempt < 2; attempt++) {
       let permit;
       try {
-        permit = await gate.admit(commentary, canAttempt);
+        permit = await gate.admit(commentary, priority, canAttempt);
       } catch {
-        return null; // Never send an unmetered request on a database error.
+        return miss('skipped'); // Never send an unmetered request on a database error.
       }
-      if (!permit) return null;
+      if (typeof permit === 'string') return miss(permit);
       let response, text;
       try {
-        response = await request(url, { method: 'POST', body, headers, signal: AbortSignal.timeout(timeout) });
+        // Keep time for Flash-Lite if a slow primary retry would use up
+        // the entire ten-second freshness window on a key delivery.
+        const spare = commentary && priority && !fallback ? Math.min(3000, timeout) : 0;
+        const remaining = expires - Date.now();
+        const duration = Math.min(timeout, Math.max(remaining - spare, remaining / 2));
+        const signal = AbortSignal.timeout(Math.max(1, Math.floor(duration)));
+        response = await request(url, { method: 'POST', body, headers, signal });
         text = await readLine(response);
-      } catch {
+      } catch (error) {
         // Provider errors can contain credentials or untrusted response text.
-        return null;
+        return miss(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'provider');
       } finally {
         gate.finish(Boolean(text), response, permit.probe);
       }
       if (text) return { text, model: gate.model };
-      if (gate !== primary || response.status !== 503 || attempt || !gate.available(true) || !canAttempt()) return null;
+      miss(response.ok ? 'validation' : String(response.status));
+      if (gate !== primary || response.status !== 503 || attempt || !canAttempt()) return null;
+      const reason = gate.blocked(true, priority);
+      if (reason) return miss(reason);
       await delay(300 + Math.floor(Math.random() * 501));
     }
     return null;
