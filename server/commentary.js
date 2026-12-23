@@ -54,12 +54,12 @@ function delivery({ seq, batter, bowler, is_wicket, extra_type, extra_runs, batt
       `${batter} ${shot} for ${runs} off ${bowler}!`,
       `${runs} off ${bowler} as ${batter} ${shot}!`,
       `${batter} hits ${runs} off ${bowler}!`,
-      `${bowler} to ${batter} — that's ${runs} in one ball!`,
+      `${bowler} to ${batter}: ${runs}!`,
       `${bowler} concedes ${runs}! ${batter} ${shot}.`);
   }
   return choose(scoring, `${batter} takes ${runs} off ${bowler}.`,
     `${runs} for ${batter} off ${bowler}.`, `${batter} picks up ${runs} from ${bowler}.`,
-    `${bowler} to ${batter} — add ${runs} to the total!`,
+    `${bowler} to ${batter}, ${runs}.`,
     `The score moves on as ${batter} collects ${runs} off ${bowler}.`);
 }
 

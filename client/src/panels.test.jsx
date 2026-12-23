@@ -78,6 +78,8 @@ describe('Predictions', () => {
     mockFetch({ 'GET /prediction-target': ok(target), 'GET /predictions': () => ok({ predictions: rows }) });
     render(<Predictions matchId="demo" bus={bus} resyncs={0} />);
     expect((await screen.findAllByText(/locked in and cannot be changed/i)).length).toBeGreaterThan(0);
+    // Saved picks show a closed padlock: the shackle path ends with a vertical return to the body.
+    expect(document.querySelector('.status-open .shackle')).toHaveAttribute('d', expect.stringMatching(/v4$/));
     rows = [{ ...base, status: 'locked' }];
     act(() => bus.emit({ type: 'ball', cycle: 1, innings: 1, over_no: 4 }));
     await waitFor(() => expect(screen.getAllByText(/locked\. the over has started/i).length).toBeGreaterThan(0));

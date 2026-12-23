@@ -219,7 +219,7 @@ export default function Predictions({ matchId, bus, resyncs }) {
   );
 }
 
-// Open: unlocked padlock. Locked: closed padlock. Scored: tick. Text always says the same.
+// Saved (open) and locked: closed padlock, since a saved pick cannot change. Scored: tick. Text always says the same.
 function StatusIcon({ status }) {
   return (
     <span className={`status-icon status-${status}`} aria-hidden="true">
@@ -228,7 +228,7 @@ function StatusIcon({ status }) {
           <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
         ) : (
           <>
-            <path className="shackle" d={status === 'open' ? 'M8 11V7a4 4 0 0 1 7.6-1.7' : 'M8 11V7a4 4 0 0 1 8 0v4'}
+            <path className="shackle" d="M8 11V7a4 4 0 0 1 8 0v4"
               fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
             <rect x="5" y="11" width="14" height="10" rx="2.5" fill="currentColor" />
           </>

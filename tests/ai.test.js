@@ -278,6 +278,7 @@ it.each([
     expect(line).toBe(template({ ...delivery, seq: index + 1 }));
     expect(line).not.toBe(lines[index - 1]);
     expect(line).toMatch(outcome);
+    expect(line).not.toMatch(/to the total|in one ball/);
     expect(line).toContain(ball.bowler);
     expect(line).toContain(delivery.extra_type ? '1 extra run' : ball.batter);
   }
