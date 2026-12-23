@@ -112,12 +112,13 @@ Checked against the code. "Done" means the code implements it and there is a tes
 
 These were checked by the author outside the repo and are recorded here as reported:
 
-- GitHub Actions CI passed on commit `c68329b`.
-- gitleaks scanned 15 commits at the deploy-readiness stage and found zero leaks.
+- GitHub Actions CI passed on commit `48fd379`.
+- Gitleaks 8.24.3 scanned all 20 commits through `48fd379` and found zero leaks.
+- On 23 Dec 2026, the live site passed the signed-out check in an incognito window and the demo fan login worked.
 - The live health endpoint returned `{"status":"ok"}`.
 - Axe accessibility and contrast checks passed at 360px width during the redesign verification.
 
-Not recorded (TODO): CI on commits after `c68329b`, a gitleaks scan of later commits, the incognito and uptime checks, and a real screen-reader pass.
+TODO — Verify uptime and test with a real screen reader.
 
 ## Known limitations
 
