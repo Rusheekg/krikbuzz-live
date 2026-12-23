@@ -9,3 +9,5 @@
 - Run `npm test` and `npm run build` (in client/) before reporting done.
 - Commit when the task is done. Do not push.
 - End your report with: files changed, how to run, test result, what is left.
+
+@AGENTS.md
