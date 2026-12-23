@@ -4,7 +4,7 @@ A real-time cricket match centre with AI. A simulator plays an endless demo matc
 
 **Live:** https://krikbuzz-live-production-0f2e9dd9.up.railway.app
 
-Stack: Node 22 (ESM), Express, `ws`, PostgreSQL 16, React + Vite (plain CSS). One Node process serves the API, the WebSocket hub, the simulator and the built client. Design details are in [ARCHITECTURE.md](ARCHITECTURE.md). Study notes are in [docs/walkthrough.md](docs/walkthrough.md). Deployment is in [docs/deploy-railway.md](docs/deploy-railway.md). The contract is [SPEC.md](SPEC.md).
+Stack: Node 22 (ESM), Express, `ws`, PostgreSQL 16, React + Vite (plain CSS). One Node process serves the API, the WebSocket hub, the simulator and the built client. Design details are in [ARCHITECTURE.md](ARCHITECTURE.md). Deployment is in [docs/deploy-railway.md](docs/deploy-railway.md). The contract is [SPEC.md](SPEC.md).
 
 ## Test logins
 
