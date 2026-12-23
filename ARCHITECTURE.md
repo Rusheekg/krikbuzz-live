@@ -1,3 +1,150 @@
 # Architecture
 
-Status: Phase 0. Only the health endpoint exists. See the roadmap for the full design.
+Krikbuzz Live is one Node process (Express + `ws`) backed by one PostgreSQL database. The same process runs the HTTP API, the WebSocket hub, the ball simulator and the commentary workers, and serves the built React client. This file describes what the code does today. [SPEC.md](SPEC.md) is the contract.
+
+## Diagram
+
+```mermaid
+flowchart TB
+  subgraph Browser["Browser (React + Vite, mobile-first)"]
+    UI["Match screen: feed, predictions, leaderboard, chat, Ask"]
+    Stream["useMatchStream: tracks last seq, reconnects with since=seq"]
+  end
+
+  subgraph Node["One Node process"]
+    API["Express routes: auth, matches, predictions, chat, ask, simulate"]
+    Hub["hub.js: rooms, replay, buffer, dedupe, 15s heartbeat"]
+    Sim["sim.js: tick every 3s, one transaction per ball"]
+    Score["score.js: pure rules, no DB or network"]
+    Comm["commentary.js: 2 workers, 200 waiting"]
+    Ground["grounding.js: name, number, vocabulary checks"]
+    AI["ai.js: Gemini API, quotas, breakers"]
+    Ask["ask.js: intent regex, SQL, facts"]
+    Mod["moderation.js: blocklist, then LLM"]
+  end
+
+  DB[("PostgreSQL 16")]
+  Google["Google Gemini API: Gemma 4 and Flash-Lite"]
+
+  UI -->|"REST JSON, Bearer token"| API
+  Stream <-->|"WebSocket /ws?matchId&since"| Hub
+  API --> DB
+  Sim -->|"BEGIN, lock match row, insert ball, update match, score over, COMMIT"| DB
+  Sim -->|"after commit"| Hub
+  Sim -->|"after commit"| Comm
+  Sim --> Score
+  Comm --> Ground --> AI
+  Ask --> Ground
+  Ask --> DB
+  API --> Ask
+  API --> Mod --> AI
+  AI --> Google
+  AI -->|"daily usage count"| DB
+  Comm -->|"one line per ball"| DB
+  Comm -->|"commentary message"| Hub
+  Hub -->|"replay query"| DB
+```
+
+Request path summary:
+
+- **A ball:** timer or `POST /simulate` calls `tick()` in `server/sim.js`. The transaction locks the `matches` row, inserts the ball, updates the match, locks open predictions when an over starts, and scores the over if it just ended. Only after `COMMIT` does it broadcast `ball`, `over_scored`, `leaderboard` and `match_end`, and queue commentary.
+- **Commentary:** a worker builds a fact from the ball row, asks a model to rephrase it, checks the answer and writes exactly one line to `balls.commentary`. Then it broadcasts `commentary`.
+- **A fan:** loads the page, calls REST for the match list, balls, state, leaderboard, chat and prediction target, and opens one WebSocket.
+
+`POST /api/matches/:id/simulate` (admin only) runs the same `tick()` as the timer with `manual: true`. It generates one delivery now, broadcasts it and returns it. The timer keeps running. In intermission it returns 409.
+
+## Data model
+
+Created by `server/migrations/001_init.sql`, `002_non_striker.sql` and `003_hybrid_ai.sql`. The runner (`migrate()` in `server/db.js`) takes an advisory lock, tracks applied files in `schema_migrations` and applies new ones in name order.
+
+| Table | Key columns | Notes |
+|---|---|---|
+| `users` | `id uuid`, `email` unique, `name`, `password_hash`, `role` fan or admin | bcrypt hash. Two accounts are seeded from env. |
+| `teams` | `id`, `name` | `tigers`, `lions`. |
+| `players` | `id` (`tigers-1`...), `team_id`, `name`, `role` | 11 fictional players per team. The id number is the batting order and the bowler rotation. |
+| `matches` | `id`, `status` live or intermission, `cycle`, `innings`, `batting_team_id`, `bowling_team_id`, `over_no`, `ball_in_over`, `runs`, `wickets`, `legal_balls`, `target`, `striker_id`, `non_striker_id`, `bowler_id`, `next_seq`, `updated_at` | Current state of each match. One row, `demo`. This row is what restart recovery reads. `next_seq` never resets. |
+| `balls` | `match_id`, `cycle`, `seq`, `innings`, `over_no`, `ball_in_over`, `batter_id`, `bowler_id`, `batting_team_id`, `batter_runs`, `extra_type`, `extra_runs`, `is_wicket`, `legal`, `score_after`, `wickets_after`, `overs_after`, `commentary`, `commentary_source`, `commentary_model`, `created_at` | Unique on `(match_id, seq)`. Commentary columns are null until the line is written. |
+| `predictions` | `match_id`, `cycle`, `user_id`, `innings`, `over_no`, `bucket`, `status` open, locked or scored, `actual_runs`, `points`, `scored_at` | Unique on `(match_id, cycle, user_id, innings, over_no)`. |
+| `chat_messages` | `match_id`, `user_id`, `text`, `created_at` | |
+| `ai_usage` | `(day, model)` primary key, `llm_calls` | One counter per model per UTC day. |
+| `schema_migrations` | `name` | Migration bookkeeping. |
+
+Indexes: the unique key on `balls (match_id, seq)` serves replay and paging. Also `balls (match_id, cycle, innings, over_no)`, `predictions (match_id, cycle, over_no)`, `predictions (match_id, cycle, user_id)` and `chat_messages (match_id, created_at)`.
+
+Rules worth knowing: only legal balls (not a wide or no-ball) count toward the 6-ball over. Buckets are `0-5`, `6-10` and `11+` runs in the over, including extras. Points are 10 for the exact bucket, 3 for a neighbour, 0 otherwise (`server/score.js`). The leaderboard sums points for the match's current cycle only.
+
+## Reconnect replay
+
+The client remembers the highest `seq` it has seen and reconnects with `/ws?matchId=demo&since=<seq>`. In `subscribe()` (`server/hub.js`) the server:
+
+1. Validates the query with zod. Unknown `matchId`, a non-integer `since` or extra parameters close the socket with code 1008.
+2. Adds the socket to the match room first, with a `buffer` switched on. Live messages that arrive during replay are held.
+3. Reads up to 1000 rows with `seq > since` in order (`replay()`), sends each as a `ball` message and checks each one is exactly the previous plus one. A hole sends `error replay_gap` and closes the socket.
+4. If more than 1000 rows were missing, it sends `{"type":"replay_truncated","next_since":N}` and closes with 1000. The client pages `GET /balls` and reconnects (`pageThrough()` in `client/src/useMatchStream.js`).
+5. Otherwise it turns the buffer off and passes the held messages through `deliver()`, which drops any ball with `seq <= cursor`.
+
+`deliver()` also puts live balls back in order. Separate database connections can report commits out of order, so a ball with a gap before it waits in `pending` until the earlier `seq` has gone out. Non-ball events (`commentary`, `over_scored`, `leaderboard`, `match_end`) are tied to a ball `seq` and sent after that ball. The client reducer (`client/src/feed.js`) is a second guard and keeps one row per `seq`. Replayed rows have no commentary, so the client reads the recent window over REST and merges it by `seq` (`resyncBalls()`).
+
+Test coverage in `tests/ws.test.js`: reconnect after missed balls, commits on both sides of the replay snapshot, a hole in history, truncation above 1000, ordering of delayed commits and heartbeat cleanup.
+
+## How the AI is kept from inventing stats
+
+The model never decides a fact. Code does, and the model may only reword it.
+
+1. **Code writes the fact.** Commentary: `delivery()` in `server/commentary.js` builds a sentence from the stored ball row, for example "Arin Vale picks up 2 runs from Rune Frost." Ask: `compute()` in `server/ask.js` runs SQL and builds the sentence from the result. The model is sent only that sentence.
+2. **The model's reply is checked** by `grounded()` in `server/grounding.js`. It rejects the reply unless:
+   - it only has letters, digits, spaces and `, . ! /`;
+   - every name from the fact appears whole, exactly once, in the same order (a swap that credits the bowler with the shot fails);
+   - the numbers in the reply equal the numbers in the fact, in order;
+   - every word is in the fact, a short list of connecting words, or the vocabulary list for that kind of ball or intent.
+3. **Commentary has one more check.** `hasOutcome()` requires wicket words on a wicket, the extra type on a wide or no-ball, and dot-ball wording on a ball with no runs.
+4. **Anything that fails is replaced.** Commentary falls back to a template line. Ask returns its own SQL sentence. Both are built from the same facts, so the fallback is also correct.
+5. **Ask refuses off-topic questions.** `matchIntent()` accepts only nine intents by regular expression. Anything else returns "I can't answer that from the match data." with `grounded:false` and never reaches the provider.
+6. **Ask has a time limit.** Phrasing gets 1500 ms (`withinDeadline()`). After that the SQL sentence is returned and the late reply is discarded.
+7. **Moderation can only add blocks.** `isAbusive()` checks the blocklist first. The LLM is asked only if the blocklist did not match, and only the label `ABUSE` counts. A failed or invalid LLM reply leaves the blocklist result.
+
+What this does not prove: it checks names, numbers, order and vocabulary, not meaning in general. Facts that carry no vocabulary list (for example "No wickets yet.") skip the model entirely.
+
+## Commentary routing and fallback
+
+`enqueueCommentary` (`createCommentaryQueue()` in `server/commentary.js`) runs after commit, so the feed is never delayed by AI.
+
+- **Queue:** two workers and up to 200 waiting balls. Beyond that, or with nobody connected to the match, the ball gets a template immediately. On startup `recoverCommentary()` fills any ball left without a line with a template and never overwrites an existing line.
+- **Freshness:** a model request starts only while someone is connected and the ball is under 10 seconds old. Late results are discarded and the template is used.
+- **Primary:** Gemma (`LLM_MODEL`). On HTTP 503 it retries once after 300 to 800 ms of random jitter, rechecking freshness, room, breaker and limits.
+- **Flash-Lite fallback (`LLM_SECONDARY_MODEL`):** tried once, and only for a wicket, a four, a six, a batter reaching or passing 50 or 100, or a ball that ends an innings or match (`highlight()`). Every other Gemma miss uses a template.
+- **Template:** `template()` picks one of five lines by `seq`, so the fallback text varies.
+- **Priority share:** the last quarter of each model's commentary per-minute and daily allowance is kept for wickets, fours and sixes. Flash-Lite also keeps `LLM_SECONDARY_RESERVED` daily calls for Ask and moderation.
+- **Limits** (`server/ai.js`): every attempt, including retries, is counted in `ai_usage` before it is sent. The per-minute window is in process memory. Each model has its own breaker: five consecutive failures open it for 30 s, then one trial request is allowed. An HTTP 429 pauses only that model for `Retry-After`, default 60 s.
+- **Stored result:** exactly one line per ball with `commentary_source` (`llm` or `template`) and `commentary_model` (null for templates). The write only succeeds while `commentary IS NULL`, so a ball gets one line.
+- **Logging:** misses are counted by model and reason. The first of each pair per minute is logged, plus a summary after each active minute. Prompts, responses and keys are not logged.
+
+On 23 Dec, Gemma often returned 503 or timed out, so templates and Flash-Lite covered many balls. The queue and breaker are designed for that, and the feed was not affected.
+
+## Trade-offs
+
+| Choice | Why | Cost |
+|---|---|---|
+| One process, in-memory hub | Simple, and replay from the database makes reconnects safe. | No horizontal scaling. Rooms, rate-limit counters, the AI per-minute window and breakers are per process. |
+| Broadcast only after commit | A fan can never see a ball that was rolled back. | A crash between `COMMIT` and broadcast loses the live push. Replay on reconnect heals it. |
+| Seq from a locked `matches` row | Gap-free, ordered, restart-safe. | Writes for one match are serialized. That is fine at one ball per 3 s. |
+| Ball outcome from a hash of `cycle:next_seq` | A restart resumes exactly. | The demo is deterministic, not random. |
+| Scoring inside the ball's transaction | Idempotent. Predictions and the ball move together. | The ball transaction does a little more work at over end. |
+| Template fallback for all AI | Works with the provider off. | Many lines are templates when the provider fails. |
+| Fixed Ask intents | Every answer is traceable to SQL. | Narrow. Unusual wording is refused. |
+| Strict vocabulary check | Blocks invented words and numbers. | Rejects some valid model lines, so more fallbacks. |
+| Client refetches `/state` after each ball | Simple and always correct. | One REST call per fan per ball (see the next section). |
+| `node --check` as CI lint | No extra dependency. | Syntax only. |
+
+## What would break first at 100,000 fans
+
+**This is reasoning from reading the code. It has not been tested.** The only load test is 50 WebSocket clients (see the README).
+
+1. **Database reads from the client's `/state` refetch.** `useMatchState` calls `GET /state` after every `ball` message. At one ball per 3 s, 100,000 fans would send roughly 33,000 requests per second, each running a query with several sub-selects. The default `pg` pool holds 10 connections. I expect this to fail before the sockets do. Fix: send the batters and bowler in the `ball` message or cache `/state` for a few seconds per match.
+2. **Reconnect storm.** After a restart or deploy every fan reconnects at once and each connection runs `replay()`, a joined query with a sub-select, plus a match lookup. With 10 pooled connections these queue. Fixes: cache recent balls in memory, add jittered client backoff, cap connections.
+3. **Fan-out CPU.** `broadcast()` loops over every socket and each socket runs `JSON.stringify` per message, so every ball costs about 100,000 serializations on one thread, times three to four messages per ball. Fix: serialize once per message.
+4. **One process holds every socket.** Memory per socket, the 15 s ping loop and the single event loop all grow with fans. Going beyond one instance needs a shared bus (Redis pub/sub, G1), which is not built. It also needs a single owner for the simulator (today every instance would start its own loop and double the ball rate) and shared rate-limit counters.
+5. **Chat.** Every message goes to every socket. The per-user limit is 5 per 10 s, so a busy room multiplies fan-out. Fixes: batch chat sends or sample for large rooms.
+6. **AI quotas.** Ask is limited to 10 per minute per IP, but 100,000 fans would exhaust the daily Flash-Lite budget quickly. The app then returns SQL template answers and blocklist-only moderation, which still work, with less polish.
+
+Writes to `balls` are not the problem in this design: one insert per 3 s per match. SPEC.md section 11 names write load on `balls` as a concern. From the code I rank reads and fan-out higher, and the 100,000-fan ordering above is my own reasoning, not a measurement.

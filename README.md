@@ -1,9 +1,142 @@
 # Krikbuzz Live
 
-Real-time cricket match centre with AI. Round 2 build.
+A real-time cricket match centre with AI. A simulator plays an endless demo match (`demo`, Tigers v Lions, fictional players), one ball every 3 seconds. Fans watch the scoreboard and ball-by-ball feed, predict the runs in the next over, chat, and ask questions about the match. Round 2 build, solo.
 
-## Setup
-1. `cp .env.example .env` and fill in values.
-2. `npm install`
-3. `npm test`
-4. `npm start`, then open `http://localhost:3000/api/health`.
+**Live:** https://krikbuzz-live-production-0f2e9dd9.up.railway.app
+
+Stack: Node 22 (ESM), Express, `ws`, PostgreSQL 16, React + Vite (plain CSS). One Node process serves the API, the WebSocket hub, the simulator and the built client. Design details are in [ARCHITECTURE.md](ARCHITECTURE.md). Study notes are in [docs/walkthrough.md](docs/walkthrough.md). Deployment is in [docs/deploy-railway.md](docs/deploy-railway.md). The contract is [SPEC.md](SPEC.md).
+
+## Test logins
+
+| Role | Email | Password |
+|---|---|---|
+| Admin (can call simulate) | TODO: live admin email | TODO: live admin password |
+| Fan | TODO: live fan email | TODO: live fan password |
+
+Anyone can also sign up from the app. Signup always creates a `fan`.
+
+For a local install the two accounts are created by `npm run db:migrate` from `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, `SEED_FAN_EMAIL` and `SEED_FAN_PASSWORD`. `.env.example` has the emails `admin@example.test` and `fan@example.test` and empty passwords. You choose the passwords (8+ characters, a letter and a digit). They are only used when the account does not exist yet.
+
+## Run it locally
+
+Needs Node 22.12 or newer and a local PostgreSQL 16.
+
+```bash
+createdb -U postgres krikbuzz        # once, or create the database in pgAdmin
+cp .env.example .env                 # then edit .env, see below
+npm ci
+npm ci --prefix client
+npm run db:migrate                   # schema, teams, players, demo match, two seed accounts
+npm run build                        # builds client/dist, which Express serves
+npm start                            # http://localhost:3000
+```
+
+For client development run `npm start` and, in another terminal, `npm run dev --prefix client`. Vite serves on http://localhost:5173 and proxies `/api` and `/ws` to port 3000.
+
+### `.env.example`
+
+Copy it to `.env`. `.env` is git-ignored and must never be committed. The server loads it through `server/env.js`. Variables already set in the shell win over the file. Edit at least these:
+
+| Variable | What to do |
+|---|---|
+| `DATABASE_URL` | Point at your local database. The example is `postgres://postgres:dev@localhost:5432/krikbuzz`. |
+| `JWT_SECRET` | Replace `change-me`. The server refuses to start with an empty value or `change-me`. |
+| `SEED_ADMIN_PASSWORD`, `SEED_FAN_PASSWORD` | Set both before the first `npm run db:migrate`. |
+| `LLM_PROVIDER` | Leave as `none` to run without AI. Set `google` or `gemini` plus `LLM_API_KEY` to turn it on. The other `LLM_*` values are rate and budget limits. A model whose RPM or daily budget is missing or not positive is disabled. |
+| `CORS_ORIGIN` | Exact origins, comma separated. In production they must be HTTPS and no wildcards are allowed. |
+| `TRUST_PROXY_HOPS` | `0` locally. `1` only behind Railway's edge. Any other value is rejected. |
+
+With `LLM_PROVIDER=none` everything still works: commentary uses templates, Ask answers come from SQL and chat moderation uses the blocklist only.
+
+### Simulate endpoint
+
+`POST /api/matches/:id/simulate` (admin only) generates one delivery immediately through the same transaction the background simulator uses, broadcasts it and returns it. The background simulator keeps running. During the 20-second intermission it returns 409 `{"error":"intermission"}`.
+
+## Tests
+
+```bash
+npm test                  # server: Vitest + supertest, needs PostgreSQL and JWT_SECRET
+npm run test:client       # client: Vitest + Testing Library (jsdom)
+npm run build             # client production build
+```
+
+The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
+
+Reported result for the current code: **138 server tests and 46 client tests passed, and the build passed.** I did not re-run them while writing these docs.
+
+### Load test
+
+```bash
+BASE_URL=https://<host> SEED_ADMIN_EMAIL=<admin email> SEED_ADMIN_PASSWORD=<admin password> npm run loadtest
+```
+
+`BASE_URL` defaults to `http://localhost:3000`. The script (`scripts/loadtest.js`) does this:
+
+1. Logs in as the seed admin and reads `latest_seq` from `/state`.
+2. Opens 50 WebSocket clients on the `demo` match at that seq.
+3. Twenty times: waits 300 ms, calls `POST /simulate`, then waits until all 50 clients have received that ball's `seq`. The recorded time is from just before the POST was sent to the moment the slowest of the 50 clients received the ball. It therefore includes the HTTP round trip, the database transaction, the broadcast and WebSocket delivery. Only `ball` messages are measured. On a 409 intermission it retries every second for up to 35 s.
+4. Closes 5 clients, waits for the next background tick, reconnects those 5 with their old `seq` and checks that all 50 clients hold that ball within 3 s. It prints this replay time.
+5. Reports p50, p95 and max over the 20 timings, plus missing, duplicate and out-of-order seqs. A missing seq is any seq from the start to the end that some client never received. An order error is a `ball` whose `seq` is not the previous one plus one.
+
+It exits with code 1 if anything failed, there were not exactly 20 timings, the max is above 1000 ms, any seq is missing, duplicated or out of order, or the replay took more than 1000 ms. It moves the demo forward by at least 20 deliveries, so only point it at a service you are happy to advance.
+
+**Results against the live URL, 50 clients, 23 Dec (ms):**
+
+| Run | p50 | p95 | max | Missing, duplicate or out-of-order seqs |
+|---|---|---|---|---|
+| 1 | 116.4 | 195.3 | 1118.3 | none |
+| 2 | 94.1 | 146.3 | 165.3 | none |
+
+Run 1's max is above the script's own 1000 ms limit, so by the script's rules run 1 would have exited with failure. Run 2 is within it. I do not know the cause of the slow delivery in run 1. The timing includes the network round trip from wherever the tester ran to Railway, so it is not pure server time. The 5-client replay time was not recorded in these results (TODO: add it if you have the output).
+
+## Feature status
+
+Checked against the code. "Done" means the code implements it and there is a test or a described mechanism. See the notes for caveats.
+
+| Req | Requirement | Status | Notes |
+|---|---|---|---|
+| M1 | Auth and roles | Done | Signup (always `fan`), login, JWT with 12 h default expiry, bcrypt cost 10, `requireRole('admin')` on simulate. Login limited to 10/min per IP. Tests cover 401, 403, 400, 409 and the login limit. |
+| M2 | Live feed, seq, scoreboard, restart-safe | Done | `server/sim.js` and `server/score.js`. One transaction per ball. Each ball is drawn from a hash of `cycle:next_seq`, so a restart resumes exactly. |
+| M3 | Fan-out within 1 s, replay in order, no duplicates | Done, with a caveat | `server/hub.js`: subscribe, buffer, replay, dedupe, 15 s heartbeat. Tests cover reconnect, overlap, ordering and truncation. Live load test: run 2 met 1 s, run 1 had one delivery at 1118.3 ms (see above). |
+| M4 | Predictions, lock, idempotent scoring, leaderboard | Done | Lock check in a transaction plus a unique key. Scored inside the ball's own transaction. `over_scored` and `leaderboard` are broadcast after commit. |
+| M5 | Chat, 5 per 10 s, moderation 422 | Done | Rate limit keyed on user and match. Blocklist (English and Hindi, including Devanagari) first, then optional LLM classification. |
+| M6 | Commentary off the live path with fallback, grounded Ask with refusal | Done | See the AI notes below. Nine Ask intents. Anything else is refused without calling a provider. |
+| M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. TODO: contrast and a real screen-reader pass are not recorded anywhere I can verify. |
+| G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
+| G2 | Innings summary | Not done | No such endpoint or screen. `GET /state` has per-innings scores for the match header, but that is not an innings summary. |
+| Bonus | Any working bonus | Not claimed | SPEC.md does not list a bonus. I found nothing in the code that is labelled as one. TODO: name one if you want it counted. |
+
+Other SPEC items I could not verify from the repo: CI result on GitHub, the gitleaks secret-history scan, the Render backup check and the incognito and uptime checks (all TODO).
+
+## Known limitations
+
+- **One process only.** The hub rooms, the simulator loop, the commentary queue, the HTTP rate-limit counters, the per-minute AI request window and the AI circuit breakers are all in memory. Run one replica. A restart resets the counters and breakers. The daily AI budget is in the database (`ai_usage`) and survives restarts.
+- **One match.** Only `demo` is seeded. A new match starts 20 s after one ends, and `seq` never resets.
+- **No G1 or G2** (above).
+- **AI availability.** On 23 Dec Gemma often returned HTTP 503 or timed out. Flash-Lite covers only wickets, fours, sixes, 50s, 100s and innings or match endings. All other balls get a template line, so many feed lines are templates. This is by design and is stored in `commentary_source`.
+- **Ask is narrow.** Only nine fixed question shapes are matched by regular expressions. Other wording is refused.
+- **Moderation falls back to the blocklist.** If the LLM is off, slow or failing, only listed words are blocked.
+- **No password reset or email verification.** Signup has no rate limit of its own (login and Ask have one).
+- **Auth token in `localStorage`** (key `krikbuzz.auth`), as the SPEC requires.
+- **CI lint is a syntax check** (`node --check`), not a style linter.
+- **Load test scope.** 50 WebSocket clients and 20 admin-triggered balls. It does not test REST traffic, chat or predictions under load. The timing includes the HTTP round trip, so it is not pure broadcast latency.
+- **Replay above 1000 missed balls** closes the socket after `replay_truncated`. The client then pages through REST and reconnects.
+
+## AI usage log
+
+**Tools used to build this project:**
+
+| Tool | Used for |
+|---|---|
+| Claude Code | Coding work in the terminal, including the frontend in `client/` and these docs. |
+| Codex | Coding work in the terminal. `AGENTS.md` is its instruction file. |
+| Claude chat | Planning and drafting prompts. |
+
+SPEC.md section 2 planned Codex for the backend and Claude Code for the frontend, with a prompt-drafting chat. TODO: say here if the real split differed, and whether Meta AI Muse (named in SPEC.md as the review-gate tool) was used.
+
+**Models the running app calls (Google Gemini API, only when `LLM_PROVIDER` is `google` or `gemini`):**
+
+- `gemma-4-26b-a4b-it`: primary model for commentary.
+- `gemini-3.5-flash-lite`: Ask phrasing, chat moderation and highlight commentary fallback.
+
+Both may only rephrase facts the code computed. Names, numbers and wording are checked before anything is shown, and a template or SQL answer is used otherwise. See [ARCHITECTURE.md](ARCHITECTURE.md).
