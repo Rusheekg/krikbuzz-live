@@ -134,4 +134,4 @@ Live load test, 50 clients, two runs on 23 Dec (timing = POST `/simulate` to the
 | 1 | 116.4 | 195.3 | 1118.3 | none |
 | 2 | 94.1 | 146.3 | 165.3 | none |
 
-Run 1's max was above the script's 1000 ms limit. Be ready to say so. Nothing here extrapolates to 100,000 fans.
+Replay of 5 reconnected clients: 211.0 ms (run 1) and 219.4 ms (run 2). Run 1's max was above the script's 1000 ms limit. Be ready to say so. Nothing here extrapolates to 100,000 fans.

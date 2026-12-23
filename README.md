@@ -10,10 +10,10 @@ Stack: Node 22 (ESM), Express, `ws`, PostgreSQL 16, React + Vite (plain CSS). On
 
 | Role | Email | Password |
 |---|---|---|
-| Admin (can call simulate) | TODO: live admin email | TODO: live admin password |
-| Fan | TODO: live fan email | TODO: live fan password |
+| Fan (public demo account) | `demo@krikbuzz.test` | `DemoFan123` |
+| Admin (the only role that can call simulate) | `admin@krikbuzz.test` | Not published for security. It is seeded from environment variables. |
 
-Anyone can also sign up from the app. Signup always creates a `fan`.
+The fan account is deliberately public. Anyone can also sign up from the app. Signup always creates a `fan`.
 
 For a local install the two accounts are created by `npm run db:migrate` from `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, `SEED_FAN_EMAIL` and `SEED_FAN_PASSWORD`. `.env.example` has the emails `admin@example.test` and `fan@example.test` and empty passwords. You choose the passwords (8+ characters, a letter and a digit). They are only used when the account does not exist yet.
 
@@ -87,7 +87,9 @@ It exits with code 1 if anything failed, there were not exactly 20 timings, the 
 | 1 | 116.4 | 195.3 | 1118.3 | none |
 | 2 | 94.1 | 146.3 | 165.3 | none |
 
-Run 1's max is above the script's own 1000 ms limit, so by the script's rules run 1 would have exited with failure. Run 2 is within it. I do not know the cause of the slow delivery in run 1. The timing includes the network round trip from wherever the tester ran to Railway, so it is not pure server time. The 5-client replay time was not recorded in these results (TODO: add it if you have the output).
+Run 1's max is above the script's own 1000 ms limit, so by the script's rules run 1 would have exited with failure. Run 2 is within it. I do not know the cause of the slow delivery in run 1. The timing includes the network round trip from wherever the tester ran to Railway, so it is not pure server time.
+
+Replay after reconnecting 5 clients (step 4 of the script), measured the same way: **run 1 211.0 ms, run 2 219.4 ms**. Both are inside the 1000 ms limit.
 
 ## Feature status
 
@@ -101,12 +103,21 @@ Checked against the code. "Done" means the code implements it and there is a tes
 | M4 | Predictions, lock, idempotent scoring, leaderboard | Done | Lock check in a transaction plus a unique key. Scored inside the ball's own transaction. `over_scored` and `leaderboard` are broadcast after commit. |
 | M5 | Chat, 5 per 10 s, moderation 422 | Done | Rate limit keyed on user and match. Blocklist (English and Hindi, including Devanagari) first, then optional LLM classification. |
 | M6 | Commentary off the live path with fallback, grounded Ask with refusal | Done | See the AI notes below. Nine Ask intents. Anything else is refused without calling a provider. |
-| M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. TODO: contrast and a real screen-reader pass are not recorded anywhere I can verify. |
+| M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. A real screen-reader pass is not recorded (TODO). |
 | G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
 | G2 | Innings summary | Not done | No such endpoint or screen. `GET /state` has per-innings scores for the match header, but that is not an innings summary. |
-| Bonus | Any working bonus | Not claimed | SPEC.md does not list a bonus. I found nothing in the code that is labelled as one. TODO: name one if you want it counted. |
+| Bonus | Any working bonus | Not claimed | No bonus is claimed. SPEC.md does not list one. |
 
-Other SPEC items I could not verify from the repo: CI result on GitHub, the gitleaks secret-history scan, the Render backup check and the incognito and uptime checks (all TODO).
+### Verified checks
+
+These were checked by the author outside the repo and are recorded here as reported:
+
+- GitHub Actions CI passed on commit `c68329b`.
+- gitleaks scanned 15 commits at the deploy-readiness stage and found zero leaks.
+- The live health endpoint returned `{"status":"ok"}`.
+- Axe accessibility and contrast checks passed at 360px width during the redesign verification.
+
+Not recorded (TODO): CI on commits after `c68329b`, a gitleaks scan of later commits, the incognito and uptime checks, and a real screen-reader pass.
 
 ## Known limitations
 
@@ -124,15 +135,14 @@ Other SPEC items I could not verify from the repo: CI result on GitHub, the gitl
 
 ## AI usage log
 
-**Tools used to build this project:**
+**Who did what.** Rusheek designed the product decisions, reviewed every phase, ran the tests and load tests, deployed on Railway, verified the live link, and decided trade-offs such as hosting, commentary routing, bowler limits and design direction.
 
 | Tool | Used for |
 |---|---|
-| Claude Code | Coding work in the terminal, including the frontend in `client/` and these docs. |
-| Codex | Coding work in the terminal. `AGENTS.md` is its instruction file. |
-| Claude chat | Planning and drafting prompts. |
-
-SPEC.md section 2 planned Codex for the backend and Claude Code for the frontend, with a prompt-drafting chat. TODO: say here if the real split differed, and whether Meta AI Muse (named in SPEC.md as the review-gate tool) was used.
+| Claude chat | Planning, prompts, deployment guidance and live checks. |
+| Codex | Backend, tests, load testing and security checks. |
+| Claude Code | Frontend, UX, accessibility and docs. |
+| Muse | Reviewed phases, checked live behaviour and gave feedback. |
 
 **Models the running app calls (Google Gemini API, only when `LLM_PROVIDER` is `google` or `gemini`):**
 
