@@ -138,7 +138,7 @@ export async function tick(matchId, { manual = false } = {}) {
     const inningsEnded = state.innings !== ball.innings || state.status === 'intermission';
     const over = ball.ball_in_over === 6 || inningsEnded
       ? await scoreOver(client, ball, inningsEnded) : null;
-    return { ball, scoreboard, result: matchResult(state), batter, bowler, over };
+    return { ball, scoreboard, result: matchResult(state), batter, bowler, over, inningsEnded };
   });
   if (!outcome) return null;
 
@@ -150,8 +150,7 @@ export async function tick(matchId, { manual = false } = {}) {
     broadcast(matchId, messages.leaderboard(ball.cycle, over.rows), ball.seq);
   }
   if (result) broadcast(matchId, messages.matchEnd(ball.cycle, result), ball.seq);
-  // scoreOver also closes a partial over on an innings or match end.
-  enqueueCommentary({ ...ball, batter, bowler, overEnded: Boolean(over) });
+  enqueueCommentary({ ...ball, batter, bowler, inningsEnded: outcome.inningsEnded });
   return { ball, scoreboard, result };
 }
 

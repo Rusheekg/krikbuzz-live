@@ -106,10 +106,10 @@ it('sends the ball while the model is pending and publishes its stored line exac
 });
 
 it.each([
-  ['over', 1, 5, null],
-  ['first innings', 1, 119, null],
-  ['mid-over chase', 2, 2, 2],
-])('allows Flash-Lite on a two that ends the %s', async (_, innings, legal, target) => {
+  ['ordinary over', 1, 5, null, false],
+  ['first innings', 1, 119, null, true],
+  ['match mid-over', 2, 2, 2, true],
+])('routes a two that ends the %s', async (_, innings, legal, target, eligible) => {
   // The first delivery of cycle 55 is a two, ineligible on its own.
   await pool.query(`
     UPDATE matches SET cycle=55, innings=$2, legal_balls=$3, over_no=$3/6+1,
@@ -121,10 +121,12 @@ it.each([
   const { ball } = await tick(id);
   expect(ball.batter_runs).toBe(2);
   await vi.waitFor(() => expect(client.commentary).toHaveLength(1));
-  expect(generate).toHaveBeenCalledTimes(2);
+  expect(generate.mock.calls.map(call => call[3].fallback)).toEqual(eligible ? [false, true] : [false]);
   const { rows } = await pool.query(
     'SELECT commentary_source, commentary_model FROM balls WHERE match_id=$1', [id]);
-  expect(rows).toEqual([{ commentary_source: 'llm', commentary_model: 'gemini-3.5-flash-lite' }]);
+  expect(rows).toEqual([eligible
+    ? { commentary_source: 'llm', commentary_model: 'gemini-3.5-flash-lite' }
+    : { commentary_source: 'template', commentary_model: null }]);
 });
 
 it('scores a 14-run over once and publishes the same leaderboard as REST', async () => {

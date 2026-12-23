@@ -165,18 +165,46 @@ it.each([
   ['wicket', { batter_runs: 0, is_wicket: true }, true],
   ['four', { batter_runs: 4 }, true],
   ['six', { batter_runs: 6 }, true],
-  ['over or innings end', { batter_runs: 0, overEnded: true }, true],
+  ['completed over', { batter_runs: 0, ball_in_over: 6 }, false],
+  ['six ending an over', { batter_runs: 6, ball_in_over: 6 }, true],
   ['dot', { batter_runs: 0 }, false],
   ['single', { batter_runs: 1 }, false],
+  ['two', { batter_runs: 2 }, false],
+  ['three', { batter_runs: 3 }, false],
   ['wide', { batter_runs: 0, extra_type: 'wide', extra_runs: 1 }, false],
+  ['no ball', { batter_runs: 0, extra_type: 'noball', extra_runs: 1 }, false],
 ])('uses Flash-Lite selectively on a %s', async (_, fields, highlight) => {
   const delivery = { ...ball, ...fields };
-  const request = vi.fn(() => response(template(delivery))).mockResolvedValueOnce(unavailable(500));
+  const request = vi.fn((_, { body }) => response(JSON.parse(JSON.parse(body).contents[0].parts[0].text)))
+    .mockResolvedValueOnce(unavailable(500));
   const result = await comment(createLLM(env, request), delivery);
   expect(result).toEqual(highlight
-    ? [template(delivery), 'llm', env.LLM_SECONDARY_MODEL] : [template(delivery), 'template']);
+    ? [expect.any(String), 'llm', env.LLM_SECONDARY_MODEL] : [template(delivery), 'template']);
+  expect(request.mock.calls[0][0]).toContain(env.LLM_MODEL);
   expect(request).toHaveBeenCalledTimes(highlight ? 2 : 1);
 });
+
+it.each(['failure', 'timeout', 'breaker', 'rpm', 'invalid output'])(
+  'after Gemma %s only the highlight spends Flash-Lite budget', async reason => {
+    const request = vi.fn(() => unavailable(500));
+    const llm = createLLM({ ...env, LLM_RPM: reason === 'rpm' ? '1' : '20' }, request);
+    const warmup = reason === 'breaker' ? 5 : reason === 'rpm' ? 1 : 0;
+    for (let i = 0; i < warmup; i++) await llm('commentary');
+    request.mockClear();
+    request.mockImplementation(url => {
+      if (url.includes(env.LLM_SECONDARY_MODEL)) return response();
+      if (reason === 'timeout') throw new DOMException('timeout', 'TimeoutError');
+      if (reason === 'invalid output') return response('Arin Vale scores 9 runs off Rune Frost!');
+      return unavailable(500);
+    });
+    const ordinary = { ...ball, batter_runs: 1, ball_in_over: 6 };
+    expect(await comment(llm, ordinary)).toEqual([template(ordinary), 'template']);
+    const models = () => request.mock.calls.map(([url]) => url.split('/models/')[1].split(':')[0]);
+    expect(models()).toEqual(warmup ? [] : [env.LLM_MODEL]);
+    expect(await comment(llm)).toEqual([good, 'llm', env.LLM_SECONDARY_MODEL]);
+    expect(models()).toEqual(warmup ? [env.LLM_SECONDARY_MODEL]
+      : [env.LLM_MODEL, env.LLM_MODEL, env.LLM_SECONDARY_MODEL]);
+  });
 
 it('detects crossing 50 and 100 only on the right ball for the batter and innings', async () => {
   await pool.query(`
@@ -188,7 +216,7 @@ it('detects crossing 50 and 100 only on the right ball for the batter and inning
     : response(JSON.parse(JSON.parse(body).contents[0].parts[0].text)));
   const llm = createLLM(env, request);
   for (const [seq, batter_runs, source] of [[2, 2, 'llm'], [4, 1, 'llm'], [7, 1, 'template']]) {
-    expect((await comment(llm, { ...ball, score_after: 123, seq, batter_runs }))[1]).toBe(source);
+    expect((await comment(llm, { ...ball, score_after: 123, seq, batter_runs, ball_in_over: 6 }))[1]).toBe(source);
   }
   expect(await usage()).toEqual({ [env.LLM_MODEL]: 3, [env.LLM_SECONDARY_MODEL]: 2 });
 });
@@ -235,11 +263,24 @@ it('writes a template when the configured timeout aborts a stalled request', asy
   expect(await usage()).toEqual({ [env.LLM_MODEL]: 1, [env.LLM_SECONDARY_MODEL]: 1 });
 });
 
-it('varies deterministic lines for a boundary, wicket and wide', () => {
-  expect(template({ ...ball, seq: 3 })).toMatch(/boundary.*4 runs/);
-  expect(template({ ...ball, seq: 3 })).not.toEqual(template(ball));
-  expect(template({ ...ball, is_wicket: true, batter_runs: 0 })).toMatch(/Wicket for Rune Frost/);
-  expect(template({ ...ball, extra_type: 'wide', extra_runs: 1, batter_runs: 0 })).toMatch(/wide.*1 extra run/);
+it.each([
+  ['dot', {}, /dot|no run|no change/i],
+  ['single', { batter_runs: 1 }, /1 run\b/],
+  ...[2, 3, 4, 6].map(n => [String(n), { batter_runs: n }, new RegExp(n + ' runs')]),
+  ['wicket', { is_wicket: true }, /dismisses|out|wicket|gone|strikes/i],
+  ['wide', { extra_type: 'wide', extra_runs: 1 }, /wide/],
+  ['no ball', { extra_type: 'noball', extra_runs: 1 }, /no ball/],
+])('rotates five deterministic %s lines without consecutive repeats', (_, fields, outcome) => {
+  const delivery = { ...ball, batter_runs: 0, ...fields };
+  const lines = Array.from({ length: 10 }, (_, i) => template({ ...delivery, seq: i + 1 }));
+  expect(new Set(lines.slice(0, 5)).size).toBe(5);
+  for (const [index, line] of lines.entries()) {
+    expect(line).toBe(template({ ...delivery, seq: index + 1 }));
+    expect(line).not.toBe(lines[index - 1]);
+    expect(line).toMatch(outcome);
+    expect(line).toContain(ball.bowler);
+    expect(line).toContain(delivery.extra_type ? '1 extra run' : ball.batter);
+  }
 });
 
 it.each([good, 'Rune Frost scores 4 runs off Arin Vale!', 'Arin Vale scores 42 runs off Rune Frost!', good + ' With Milo Crest.',
@@ -360,7 +401,7 @@ it('keeps every wicket and boundary in a 40-ball healthy replay at three-second 
     const delivery = nextDelivery({ cycle: 1, next_seq: seq });
     if (delivery.legal) legal++;
     const [, source] = await comment(llm, {
-      ...ball, ...delivery, seq, overEnded: delivery.legal && legal % 6 === 0,
+      ...ball, ...delivery, seq, ball_in_over: (legal - 1) % 6 + 1,
     });
     if (source === 'llm') written++;
     if (delivery.is_wicket || [4, 6].includes(delivery.batter_runs)) {

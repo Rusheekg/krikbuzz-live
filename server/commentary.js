@@ -24,24 +24,28 @@ const extraTypes = { wide: 'wide', noball: 'no ball', bye: 'bye', legbye: 'leg b
 
 function delivery({ seq, batter, bowler, is_wicket, extra_type, extra_runs, batter_runs }) {
   function choose(vocabulary, ...lines) {
-    // Give the model the same participant order on every delivery of a
-    // given kind, while retaining all three deterministic fallback variants.
+    // Keep the model fact stable while rotating templates by delivery sequence.
     const fact = is_wicket || extra_type ? lines[0] : lines[2];
     return { fact, template: lines[Number(seq) % lines.length], vocabulary };
   }
   if (is_wicket) return choose('wicket dismisses dismissed out gets removes falls takes strikes gone',
     `${bowler} dismisses ${batter}!`, `${batter} is out to ${bowler}!`,
-    `Wicket for ${bowler}! ${batter} is gone.`);
+    `Wicket for ${bowler}! ${batter} is gone.`,
+    `Gone! ${bowler} gets ${batter}.`, `That's the end of ${batter}'s innings! ${bowler} strikes.`);
   if (extra_type) {
     const type = extraTypes[extra_type];
     const runs = `${extra_runs} extra run${extra_runs === 1 ? '' : 's'}`;
     return choose('concedes bowls delivers sends gives away adds called ruled goes down as costing costs',
       `${bowler} bowls a ${type}, ${runs}.`, `${runs} as ${bowler} delivers a ${type}.`,
-      `A ${type} from ${bowler} adds ${runs}.`);
+      `A ${type} from ${bowler} adds ${runs}.`,
+      `Called a ${type}! ${bowler} concedes ${runs}.`,
+      `${bowler} gives away ${runs} with a ${type}.`);
   }
   if (!batter_runs) return choose('dot ball delivery no run runs keeps quiet scores bowls faces holds scoreless',
     `Dot ball from ${bowler} to ${batter}.`, `${bowler} keeps ${batter} quiet. No run.`,
-    `${batter} faces ${bowler} for no run.`);
+    `${batter} faces ${bowler} for no run.`,
+    `Nothing for ${batter} this time! A dot from ${bowler}.`,
+    `${bowler} to ${batter} — no change to the score.`);
   const runs = `${batter_runs} run${batter_runs === 1 ? '' : 's'}`;
   const scoring = 'run runs off takes gets adds earns scores picks up collects makes finds hits';
   if (batter_runs === 4 || batter_runs === 6) {
@@ -49,10 +53,14 @@ function delivery({ seq, batter, bowler, is_wicket, extra_type, extra_runs, batt
     return choose(scoring + (batter_runs === 4 ? ' boundary' : ' ropes clears') + ' smashes strikes blasts cracks slams belts',
       `${batter} ${shot} for ${runs} off ${bowler}!`,
       `${runs} off ${bowler} as ${batter} ${shot}!`,
-      `${batter} hits ${runs} off ${bowler}!`);
+      `${batter} hits ${runs} off ${bowler}!`,
+      `${bowler} to ${batter} — that's ${runs} in one ball!`,
+      `${bowler} concedes ${runs}! ${batter} ${shot}.`);
   }
   return choose(scoring, `${batter} takes ${runs} off ${bowler}.`,
-    `${runs} for ${batter} off ${bowler}.`, `${batter} picks up ${runs} from ${bowler}.`);
+    `${runs} for ${batter} off ${bowler}.`, `${batter} picks up ${runs} from ${bowler}.`,
+    `${bowler} to ${batter} — add ${runs} to the total!`,
+    `The score moves on as ${batter} collects ${runs} off ${bowler}.`);
 }
 
 export function template(ball) {
@@ -71,7 +79,7 @@ function hasOutcome(ball, text) {
 
 async function highlight(ball) {
   const { match_id, cycle, innings, batter_id, seq, batter_runs } = ball;
-  if (ball.is_wicket || batter_runs === 4 || batter_runs === 6 || ball.overEnded) return true;
+  if (ball.is_wicket || batter_runs === 4 || batter_runs === 6 || ball.inningsEnded) return true;
   if (!batter_runs || ball.score_after < 50) return false;
   // Count only this batter's runs before this delivery, even if newer balls
   // have been committed while the commentary worker was busy.
