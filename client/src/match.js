@@ -61,7 +61,8 @@ export function heroModel(match, feed, state) {
   if (meta.innings === 2 && s.target != null && fielding && !scores[fielding.id]) {
     scores[fielding.id] = { innings: 1, runs: s.target - 1, wickets: null, overs: null };
   }
-  const current = sameCycle && state.status === 'live' && state.innings === meta.innings;
+  const current = sameCycle && state.status === 'live' && state.innings === meta.innings
+    && state.latest_seq === feed.scoreSeq; // players must be for the same ball as the score
   const lastSix = feed.balls.filter(b => b.cycle === meta.cycle && b.innings === meta.innings).slice(-6);
   return {
     cycle: meta.cycle,

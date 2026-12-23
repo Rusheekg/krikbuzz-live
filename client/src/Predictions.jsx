@@ -8,6 +8,11 @@ import { loadError, predictionError } from './messages.js';
 const BUCKETS = [['0-5', '0–5'], ['6-10', '6–10'], ['11+', '11+']];
 const label = bucket => BUCKETS.find(([value]) => value === bucket)?.[1] ?? bucket;
 
+function ordinal(n) {
+  const s = ['th', 'st', 'nd', 'rd'], v = n % 100;
+  return n + (s[(v - 20) % 10] || s[v] || s[0]);
+}
+
 function describe(p) {
   if (p.status === 'scored') {
     return p.actual_runs == null
@@ -145,8 +150,9 @@ export default function Predictions({ matchId, bus, resyncs }) {
       {t && (
         <>
           <p className="pred-target">
-            Next over: <strong>over {t.over}</strong> of innings {t.innings}. How many runs will it have?
+            Next: <strong>{ordinal(t.over)} over</strong> of innings {t.innings}. How many runs will it have?
           </p>
+          <p className="note-quiet">If the innings ends mid-over, your pick is scored on the runs made in that part of the over.</p>
           {myPick ? (
             <div role="status" ref={pickEl} tabIndex={-1} className="pick-wrap">
               <div key={`${myPick.id}-${myPick.status}`}

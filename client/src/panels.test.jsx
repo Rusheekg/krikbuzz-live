@@ -39,6 +39,13 @@ describe('Predictions', () => {
     expect(screen.getByRole('button', { name: '6–10' })).toBeDisabled();
   });
 
+  it('labels the target over with an ordinal and notes partial-over scoring', async () => {
+    mockFetch({ 'GET /prediction-target': ok({ target: { cycle: 1, innings: 1, over: 19 } }) });
+    render(<Predictions matchId="demo" bus={createBus()} resyncs={0} />);
+    expect(await screen.findByText(/19th over/)).toBeInTheDocument();
+    expect(screen.getByText(/innings ends mid-over.*scored on the runs made/i)).toBeInTheDocument();
+  });
+
   it('explains a duplicate 409 in plain words', async () => {
     signIn(session);
     mockFetch({

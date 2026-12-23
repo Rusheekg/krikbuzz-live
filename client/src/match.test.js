@@ -69,7 +69,7 @@ describe('match helpers', () => {
   it('builds the hero from the live score and the state snapshot', () => {
     const feed = {
       ...emptyFeed,
-      balls: Array.from({ length: 8 }, (_, i) => ball(100 + i)),
+      balls: Array.from({ length: 8 }, (_, i) => ball(100 + i)), scoreSeq: 106,
       scoreboard: { runs: 142, wickets: 4, overs: '16.3', run_rate: 8.6, target: 169, required_rate: 7.71 },
       scoreMeta: { cycle: 3, innings: 2 },
     };
@@ -98,5 +98,22 @@ describe('match helpers', () => {
     expect(otherCycle.bowler).toBeNull();
     expect(heroModel(match, { ...feed, ended: { cycle: 3 } }, state).chase).toBeNull();
     expect(heroModel(match, emptyFeed, state)).toBeNull();
+  });
+
+  it('hides batters and bowler unless the snapshot is for the same ball as the score', () => {
+    const feed = {
+      ...emptyFeed, balls: [ball(107)], scoreSeq: 107,
+      scoreboard: { runs: 142, wickets: 4, overs: '16.3', run_rate: 8.6, target: 169, required_rate: 7.71 },
+      scoreMeta: { cycle: 3, innings: 2 },
+    };
+    const state = {
+      status: 'live', cycle: 3, innings: 2, latest_seq: 106, innings_scores: [],
+      batters: [{ name: 'Arin Vale', runs: 54, balls: 38, on_strike: true }],
+      bowler: { name: 'Zev Alder', overs: '3.3', runs: 28, wickets: 2 },
+    };
+    expect(heroModel(match, feed, state).batters).toBeNull(); // one ball behind
+    expect(heroModel(match, feed, state).bowler).toBeNull();
+    expect(heroModel(match, feed, { ...state, latest_seq: 108 }).batters).toBeNull(); // ahead
+    expect(heroModel(match, feed, { ...state, latest_seq: 107 }).batters).toHaveLength(1);
   });
 });
