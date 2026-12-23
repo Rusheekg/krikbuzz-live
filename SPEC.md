@@ -30,7 +30,7 @@ A real-time cricket match centre with AI.
 | Prompt drafting | Browser Claude | Writes and revises prompts only |
 | Review gates | Meta AI Muse | Reviews each gate as tester, fan, new user, admin, abusive user, interviewer and company reviewer |
 | Version control | Git and GitHub (public repo) | `.gitignore` committed first; commit and push daily; no secrets in history |
-| Runtime | Node.js LTS installed on the laptop | Check with `node -v`. Use 22 LTS if installed, otherwise 20 |
+| Runtime | Node.js >=22.12.0 | CI uses Node 22 |
 | Database | PostgreSQL 16 | Native Windows installation locally, Railway in production |
 | Local DB | Windows PostgreSQL service | See section 12 |
 | Backend libs | express, ws, pg, bcryptjs, jsonwebtoken, zod, helmet, cors, express-rate-limit | |
@@ -402,6 +402,24 @@ gh repo create krikbuzz-live --public --source=. --remote=origin --push
 ```
 
 ---
+
+### 12.1 Railway readiness
+
+See [Railway setup](docs/deploy-railway.md) for all variables. Use one always-on process.
+`npm ci`, `npm run build`, pre-deploy `npm run db:migrate`, then `npm start` require no env file.
+Set DATABASE_URL for storage and JWT_SECRET for startup. NODE_ENV=production requires host PORT
+and exact HTTPS origins in CORS_ORIGIN including the live origin. Browser WebSockets use the
+same list. TRUST_PROXY_HOPS defaults to 0. Set 1 only behind Railway's direct edge, using
+X-Real-IP and ignoring incoming X-Forwarded-For. Other hop counts are invalid.
+Keep both seed emails stable. Passwords are required only for missing accounts. Existing
+accounts keep their hashes and roles.
+
+Push CI uses PostgreSQL 16, syntax checks, both test suites and the client build with AI off.
+`npm run loadtest` uses BASE_URL (default http://localhost:3000) and seed admin credentials.
+Measure 20 spaced simulate requests to all 50 sockets by returned seq, retry intermissions,
+then disconnect five through a background delivery and replay from their last seq. Report
+p50, p95, max, missing and duplicate sequences. Fail on order errors, loss, duplicates or
+delivery beyond 1000 ms.
 
 ## 13. Open decisions (only these remain)
 

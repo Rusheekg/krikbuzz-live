@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import helmet from 'helmet';
 import cors from 'cors';
+import { configureProxy, origins } from './network.js';
 import { authRoutes, checkSecret } from './auth.js';
 import { validate } from './schemas.js';
 import { matchRoutes } from './routes/matches.js';
@@ -16,11 +17,11 @@ const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../clie
 export function createApp({ isAbusive } = {}) {
   checkSecret();
   const app = express();
-  const origins = (process.env.CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean);
+  configureProxy(app);
   app.disable('x-powered-by');
   app.set('query parser', 'simple');
   app.use(helmet());
-  app.use(cors({ origin: origins }));
+  app.use(cors({ origin: origins() }));
   app.use(express.json({ limit: '10kb' }));
 
   app.get('/api/health', validate(), (_req, res) => {

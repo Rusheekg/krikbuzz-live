@@ -28,22 +28,22 @@ const roles = [
 ];
 
 export async function seed() {
-  const accounts = await Promise.all(['admin', 'fan'].map(async role => {
-    const prefix = 'SEED_' + role.toUpperCase();
-    const credentials = login.safeParse({
-      email: process.env[prefix + '_EMAIL'], password: process.env[prefix + '_PASSWORD'],
-    });
-    if (!credentials.success) throw new Error(`Set valid ${prefix}_EMAIL and ${prefix}_PASSWORD`);
-    return { role, email: credentials.data.email, hash: await bcrypt.hash(credentials.data.password, 10) };
-  }));
   await transaction(async client => {
-    for (const { role, email, hash } of accounts) {
+    const emails = new Set();
+    for (const role of ['admin', 'fan']) {
+      const prefix = 'SEED_' + role.toUpperCase();
+      const { data: email } = login.shape.email.safeParse(process.env[prefix + '_EMAIL']);
+      if (!email) throw new Error(`Set a valid ${prefix}_EMAIL`);
+      if (emails.has(email)) throw new Error('Use distinct seed emails');
+      emails.add(email);
+      if ((await client.query('SELECT 1 FROM users WHERE email=$1', [email])).rowCount) continue;
+      const password = login.shape.password.safeParse(process.env[prefix + '_PASSWORD']);
+      if (!password.success) throw new Error(`Set a valid ${prefix}_PASSWORD for first creation`);
+      const hash = await bcrypt.hash(password.data, 10);
       await client.query(`
         INSERT INTO users (id, email, name, password_hash, role, created_at)
         VALUES ($1,$2,$3,$4,$5,now()) ON CONFLICT (email) DO NOTHING`,
       [randomUUID(), email, role === 'admin' ? 'Demo Admin' : 'Demo Fan', hash, role]);
-      const { rows: [user] } = await client.query('SELECT role FROM users WHERE email=$1', [email]);
-      if (user.role !== role) throw new Error('Seed email belongs to another role');
     }
     for (const team of teams) {
       await client.query(

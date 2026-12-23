@@ -1,4 +1,5 @@
 import { WebSocket, WebSocketServer } from 'ws';
+import { origins } from './network.js';
 import { pool } from './db.js';
 import { subscription } from './schemas.js';
 import { requiredRate, runRate } from './score.js';
@@ -134,7 +135,12 @@ async function subscribe(socket, url) {
 }
 
 export function attachHub(server) {
-  const hub = new WebSocketServer({ server, path: '/ws' });
+  const allowed = origins();
+  const hub = new WebSocketServer({
+    server, path: '/ws',
+    verifyClient: ({ origin, req }) => !origin || allowed.includes(origin) ||
+      (process.env.NODE_ENV !== 'production' && origin === 'http://' + req.headers.host),
+  });
   const awaitingPong = new Set();
   hub.on('connection', (socket, request) => {
     socket.on('error', () => socket.terminate());

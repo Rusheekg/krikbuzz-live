@@ -4,11 +4,12 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "start": "node --import ./server/env.js server/index.js",
-    "build": "npm install --prefix client --include=dev && npm run build --prefix client",
+    "build": "npm ci --prefix client --include=dev && npm run build --prefix client",
+    "loadtest": "node --import ./server/env.js scripts/loadtest.js",
     "db:migrate": "node --import ./server/env.js scripts/migrate.js",
     "test": "node --import ./server/env.js node_modules/vitest/vitest.mjs run --no-file-parallelism",
     "test:client": "npm test --prefix client"

@@ -1,7 +1,22 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { migrate, pool } from '../server/db.js';
 import { seed } from '../server/seed/players.js';
 import './testSchema.js';
+
+it('requires a password for a missing user and leaves existing accounts untouched', async () => {
+  const users = async () => (await pool.query('SELECT * FROM users ORDER BY email')).rows;
+  const original = await users();
+  const email = process.env.SEED_ADMIN_EMAIL;
+  vi.stubEnv('SEED_ADMIN_EMAIL', 'new@example.test');
+  vi.stubEnv('SEED_ADMIN_PASSWORD', undefined);
+  await expect(seed()).rejects.toThrow('SEED_ADMIN_PASSWORD');
+  vi.stubEnv('SEED_ADMIN_EMAIL', email);
+  await seed();
+  vi.stubEnv('SEED_ADMIN_PASSWORD', 'A1' + randomUUID());
+  await seed();
+  expect(await users()).toEqual(original);
+});
 
 it('creates the section 4 tables and indexes and applies the migration once', async () => {
   await migrate();
