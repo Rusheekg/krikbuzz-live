@@ -112,12 +112,12 @@ What this does not prove: it checks names, numbers, order and vocabulary, not me
 - **Queue:** four workers and up to 200 waiting balls. Beyond that, or with nobody connected to the match, the ball gets a template immediately. On startup `recoverCommentary()` fills any ball left without a line with a template and never overwrites an existing line.
 - **Freshness:** a model request starts only while someone is connected and the ball is under 10 seconds old. Late results are discarded and the template is used.
 - **Gemma:** try 26B (`LLM_MODEL`) first, then 31B for any miss, including HTTP 503. Recheck freshness, room, breaker and limits before each call. Each model has its own `LLM_RPM` and `LLM_DAILY_BUDGET_REQUESTS` counters.
-- **Flash-Lite fallback (`LLM_SECONDARY_MODEL`):** tried once, and only for a wicket, a four, a six, a batter reaching or passing 50 or 100, or a ball that ends an innings or match (`highlight()`). Every other Gemma miss uses a template.
+- **Flash-Lite fallback (`LLM_SECONDARY_MODEL`):** tried once for any eligible ball after both Gemmas miss.
 - **Template:** `template()` picks one of five lines by `seq`, so the fallback text varies.
-- **Priority share:** the last quarter of Flash-Lite's commentary per-minute and daily allowance is kept for wickets, fours and sixes. Flash-Lite also keeps `LLM_SECONDARY_RESERVED` daily calls for Ask and moderation.
+- **Priority share:** ordinary commentary may use at most 8 of 12 shared Flash-Lite attempts per rolling minute. The last quarter of the daily commentary allowance is kept for wickets, fours and sixes. Flash-Lite also keeps `LLM_SECONDARY_RESERVED` daily calls for Ask and moderation.
 - **Limits** (`server/ai.js`): every attempt, including failures and timeouts, is counted in `ai_usage` before it is sent. The per-minute window is in process memory. Each model has its own breaker: five consecutive failures open it for 30 s, then one trial request is allowed. An HTTP 429 pauses only that model for `Retry-After`, default 60 s.
 - **Stored result:** exactly one line per ball with `commentary_source` (`llm` or `template`) and `commentary_model` (null for templates). The write only succeeds while `commentary IS NULL`, so a ball gets one line.
-- **Logging:** misses are counted by model and reason. The first of each pair per minute is logged, plus a summary after each active minute. Prompts, responses and keys are not logged.
+- **Logging:** each active minute ends with success counts by model and misses by model and reason. The first miss of each kind also logs immediately. Prompts, responses and keys are not logged.
 
 On 23 Dec, Gemma often returned 503 or timed out, so templates and Flash-Lite covered many balls. The queue and breaker are designed for that, and the feed was not affected.
 

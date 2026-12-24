@@ -106,11 +106,11 @@ it('sends the ball while the model is pending and publishes its stored line exac
 });
 
 it.each([
-  ['ordinary over', 1, 5, null, false],
-  ['first innings', 1, 119, null, true],
-  ['match mid-over', 2, 2, 2, true],
-])('routes a two that ends the %s', async (_, innings, legal, target, eligible) => {
-  // The first delivery of cycle 55 is a two, ineligible on its own.
+  ['ordinary over', 1, 5, null],
+  ['first innings', 1, 119, null],
+  ['match mid-over', 2, 2, 2],
+])('routes a two that ends the %s', async (_, innings, legal, target) => {
+  // The first delivery of cycle 55 is a two.
   await pool.query(`
     UPDATE matches SET cycle=55, innings=$2, legal_balls=$3, over_no=$3/6+1,
       ball_in_over=$3%6, target=$4 WHERE id=$1`, [id, innings, legal, target]);
@@ -121,13 +121,11 @@ it.each([
   const { ball } = await tick(id);
   expect(ball.batter_runs).toBe(2);
   await vi.waitFor(() => expect(client.commentary).toHaveLength(1));
-  expect(generate.mock.calls.map(call => call[3].route)).toEqual(
-    eligible ? ['primary', 'backup', 'flash'] : ['primary', 'backup']);
+  expect(generate.mock.calls.map(call => call[3].route)).toEqual(['primary', 'backup', 'flash']);
+  expect(generate.mock.calls[2][3].priority).toBe(false);
   const { rows } = await pool.query(
     'SELECT commentary_source, commentary_model FROM balls WHERE match_id=$1', [id]);
-  expect(rows).toEqual([eligible
-    ? { commentary_source: 'llm', commentary_model: 'gemini-3.5-flash-lite' }
-    : { commentary_source: 'template', commentary_model: null }]);
+  expect(rows).toEqual([{ commentary_source: 'llm', commentary_model: 'gemini-3.5-flash-lite' }]);
 });
 
 it('scores a 14-run over once and publishes the same leaderboard as REST', async () => {

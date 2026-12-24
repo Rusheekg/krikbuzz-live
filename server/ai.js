@@ -20,7 +20,7 @@ function retryAfter(response) {
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : minute;
 }
 
-function modelGate(model, rpm, budget, reserved = 0, commentaryRpm) {
+function modelGate(model, rpm, budget, reserved = 0, ordinaryRpm) {
   const starts = [];
   let failures = 0;
   let openUntil = 0;
@@ -30,36 +30,35 @@ function modelGate(model, rpm, budget, reserved = 0, commentaryRpm) {
   function blocked(commentary, priority) {
     const now = Date.now();
     if (now < pausedUntil) return '429';
-    if (probing || now < openUntil) return 'skipped';
+    if (probing) return 'probe_pending';
+    if (now < openUntil) return 'breaker_open';
     while (starts.length && starts[0].time <= now - minute) starts.shift();
     if (!Number.isSafeInteger(rpm) || starts.length >= rpm) return 'rpm';
-    if (commentary && commentaryRpm !== undefined) {
-      const used = starts.filter(start => start.commentary).length;
-      // Leave headroom for a burst of wickets and boundaries.
-      const cap = priority ? commentaryRpm : Math.floor(commentaryRpm * 0.75);
-      if (used >= cap) return 'rpm';
-    }
+    if (commentary && !priority && ordinaryRpm !== undefined &&
+        starts.filter(start => start.ordinary).length >= ordinaryRpm) return 'rpm';
   }
 
-  async function admit(commentary, priority, canAttempt) {
+  async function admit(commentary, priority, skipReason) {
     let limit = commentary ? budget - reserved : budget;
-    if (!model || !canAttempt()) return 'skipped';
+    if (!model) return 'missing_model';
+    const skip = skipReason();
+    if (skip) return skip;
     if (!Number.isSafeInteger(budget) || !Number.isSafeInteger(limit) ||
         limit <= 0 || limit > budget) return 'budget';
-    if (commentary && commentaryRpm !== undefined && !priority) limit -= Math.ceil(limit / 4);
+    if (commentary && ordinaryRpm !== undefined && !priority) limit -= Math.ceil(limit / 4);
     if (!limit) return 'budget';
     const reason = blocked(commentary, priority);
     if (reason) return reason;
     const day = await reserve(model, limit);
     if (!day) return 'budget';
     // Recheck after the asynchronous reservation, releasing unused quota.
-    const denied = blocked(commentary, priority) || (!canAttempt() && 'skipped');
+    const denied = blocked(commentary, priority) || skipReason();
     if (denied) {
       await pool.query('UPDATE ai_usage SET llm_calls=llm_calls-1 WHERE day=$1 AND model=$2', [day, model]);
       return denied;
     }
     probing = openUntil !== 0;
-    starts.push({ time: Date.now(), commentary });
+    starts.push({ time: Date.now(), ordinary: commentary && !priority });
     return { probe: probing };
   }
 
@@ -92,7 +91,7 @@ async function readLine(response) {
 
 export function createLLM(env = process.env, request = fetch) {
   const { LLM_PROVIDER, LLM_API_KEY } = env;
-  const enabled = ['google', 'gemini'].includes(LLM_PROVIDER) && LLM_API_KEY;
+  const enabled = ['google', 'gemini'].includes(LLM_PROVIDER);
   const rpm = Math.min(24, Number(env.LLM_RPM));
   const budget = Math.min(10000, Number(env.LLM_DAILY_BUDGET_REQUESTS));
   const primary = modelGate(env.LLM_MODEL ?? 'gemma-4-26b-a4b-it', rpm, budget);
@@ -100,10 +99,10 @@ export function createLLM(env = process.env, request = fetch) {
   const flashRpm = Math.min(12, Number(env.LLM_SECONDARY_RPM));
   const secondary = modelGate(env.LLM_SECONDARY_MODEL ?? 'gemini-3.5-flash-lite',
     flashRpm, Math.min(450, Number(env.LLM_SECONDARY_DAILY_BUDGET)),
-    Number(env.LLM_SECONDARY_RESERVED), Math.floor(flashRpm / 2));
+    Number(env.LLM_SECONDARY_RESERVED), 8);
 
   return async function generate(kind, instruction, data, {
-    route = 'primary', canAttempt = () => true, priority = true, onMiss, expires = Infinity,
+    route = 'primary', skipReason = () => null, priority = true, onMiss, expires = Infinity,
   } = {}) {
     const commentary = kind === 'commentary';
     const gate = !commentary || route === 'flash' ? secondary : route === 'backup' ? backup : primary;
@@ -112,7 +111,9 @@ export function createLLM(env = process.env, request = fetch) {
       onMiss?.(gate.model, reason);
       return null;
     };
-    if (!enabled || !Number.isSafeInteger(timeout) || timeout <= 0) return miss('skipped');
+    if (!enabled) return miss('disabled');
+    if (!LLM_API_KEY) return miss('missing_key');
+    if (!Number.isSafeInteger(timeout) || timeout <= 0) return miss('invalid_timeout');
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
       encodeURIComponent(gate.model) + ':generateContent';
     const headers = { 'Content-Type': 'application/json', 'x-goog-api-key': LLM_API_KEY };
@@ -127,9 +128,9 @@ export function createLLM(env = process.env, request = fetch) {
 
     let permit;
     try {
-      permit = await gate.admit(commentary, priority, canAttempt);
+      permit = await gate.admit(commentary, priority, skipReason);
     } catch {
-      return miss('skipped'); // Never send an unmetered request on a database error.
+      return miss('admission_error'); // Never send an unmetered request on a database error.
     }
     if (typeof permit === 'string') return miss(permit);
     let response, text;

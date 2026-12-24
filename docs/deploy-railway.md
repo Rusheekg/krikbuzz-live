@@ -36,9 +36,9 @@ Railway describes [one public edge proxy](https://docs.railway.com/networking/ed
 | LLM_RPM | Primary requests per minute | `20` |
 | LLM_DAILY_BUDGET_REQUESTS | Primary requests per UTC day | `1500` |
 | LLM_SECONDARY_MODEL | Ask, moderation and fallback commentary | `gemini-3.5-flash-lite` |
-| LLM_SECONDARY_RPM | Secondary requests per minute | `10` |
-| LLM_SECONDARY_DAILY_BUDGET | Secondary requests per UTC day | `1000` |
-| LLM_SECONDARY_RESERVED | Daily requests kept for Ask and moderation | `500` |
+| LLM_SECONDARY_RPM | Shared attempts per rolling minute, at most 8 for ordinary commentary | `12` |
+| LLM_SECONDARY_DAILY_BUDGET | Secondary requests per UTC day | `450` |
+| LLM_SECONDARY_RESERVED | Daily requests kept for Ask and moderation | `100` |
 | LLM_TIMEOUT_MS | Provider timeout in milliseconds | `2000` |
 | BASE_URL | Load tester only, defaults to localhost port 3000 | `https://<service>.up.railway.app` |
 

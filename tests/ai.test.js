@@ -3,7 +3,7 @@ import './testSchema.js';
 import { pool } from '../server/db.js';
 import { nextDelivery } from '../server/sim.js';
 import { createLLM } from '../server/ai.js';
-import { createCommentaryQueue, createFallbackLog, template } from '../server/commentary.js';
+import { createCommentaryQueue, createCommentaryLog, template } from '../server/commentary.js';
 import { answerQuestion } from '../server/ask.js';
 import { isAbusive } from '../server/moderation.js';
 
@@ -53,9 +53,9 @@ const usage = async () => Object.fromEntries((await pool.query(`
   SELECT model, llm_calls FROM ai_usage WHERE day=(now() AT TIME ZONE 'UTC')::date`))
   .rows.map(row => [row.model, row.llm_calls]));
 
-function comment(llm, delivery = { ...ball }, connected = () => true) {
+function comment(llm, delivery = { ...ball }, connected = () => true, onResult) {
   return new Promise(resolve => {
-    createCommentaryQueue({ llm, connected, write: async (_, ...line) => resolve(line) })(delivery);
+    createCommentaryQueue({ llm, connected, onResult, write: async (_, ...line) => resolve(line) })(delivery);
   });
 }
 
@@ -89,14 +89,14 @@ it('protects the Flash-Lite reserve under concurrent commentary and caps Ask and
   expect(await usage()).toEqual({ [env.LLM_SECONDARY_MODEL]: 3 });
 });
 
-it('limits rolling minutes including failures and rounds secondary commentary down to half', async () => {
+it('limits rolling minutes including failures and honors a lower shared Flash-Lite cap', async () => {
   const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
   const request = vi.fn(() => response()).mockResolvedValueOnce(unavailable(503));
   const llm = createLLM({ ...env, LLM_RPM: '2', LLM_SECONDARY_RPM: '3' }, request);
   await llm('commentary');
   await llm('commentary');
   await Promise.all([1, 2, 3].map(() => llm('commentary', '', '', fallback)));
-  expect(request).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledTimes(5);
   await Promise.all([llm('ask'), llm('moderation'), llm('ask')]);
   now.mockReturnValue(60999);
   expect(await llm('commentary')).toBeNull();
@@ -122,13 +122,16 @@ it('opens after five consecutive failures, allows only one trial and recovers', 
   now.mockReturnValue(31000);
   let release;
   request.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  const onMiss = vi.fn();
   const trial = llm('commentary');
   await vi.waitFor(() => expect(release).toBeDefined());
-  expect(await llm('commentary')).toBeNull();
+  expect(await llm('commentary', '', '', { onMiss })).toBeNull();
+  expect(onMiss).toHaveBeenCalledWith(env.LLM_MODEL, 'probe_pending');
   release(unavailable(503));
   expect(await trial).toBeNull();
   now.mockReturnValue(60999);
-  expect(await llm('commentary')).toBeNull();
+  expect(await llm('commentary', '', '', { onMiss })).toBeNull();
+  expect(onMiss).toHaveBeenLastCalledWith(env.LLM_MODEL, 'breaker_open');
   now.mockReturnValue(61000);
   expect((await llm('commentary')).text).toBe(good);
   expect((await llm('commentary')).text).toBe(good);
@@ -151,64 +154,82 @@ it.each([['3', 3000], [new Date(5000).toUTCString(), 4000], [null, 60000]])(
   });
 
 it.each([
-  ['wicket', { batter_runs: 0, is_wicket: true }, true],
-  ['four', { batter_runs: 4 }, true],
-  ['six', { batter_runs: 6 }, true],
-  ['completed over', { batter_runs: 0, ball_in_over: 6 }, false],
-  ['six ending an over', { batter_runs: 6, ball_in_over: 6 }, true],
-  ['dot', { batter_runs: 0 }, false],
-  ['single', { batter_runs: 1 }, false],
-  ['two', { batter_runs: 2 }, false],
-  ['three', { batter_runs: 3 }, false],
-  ['wide', { batter_runs: 0, extra_type: 'wide', extra_runs: 1 }, false],
-  ['no ball', { batter_runs: 0, extra_type: 'noball', extra_runs: 1 }, false],
-])('uses Flash-Lite selectively on a %s', async (_, fields, highlight) => {
+  ['wicket', { batter_runs: 0, is_wicket: true }],
+  ['four', { batter_runs: 4 }],
+  ['six', { batter_runs: 6 }],
+  ['completed over', { batter_runs: 0, ball_in_over: 6 }],
+  ['six ending an over', { batter_runs: 6, ball_in_over: 6 }],
+  ['dot', { batter_runs: 0 }],
+  ['single', { batter_runs: 1 }],
+  ['two', { batter_runs: 2 }],
+  ['three', { batter_runs: 3 }],
+  ['wide', { batter_runs: 0, extra_type: 'wide', extra_runs: 1 }],
+  ['no ball', { batter_runs: 0, extra_type: 'noball', extra_runs: 1 }],
+])('tries Flash-Lite after both Gemmas miss a %s', async (_, fields) => {
   const delivery = { ...ball, ...fields };
   const request = vi.fn((_, { body }) => response(JSON.parse(JSON.parse(body).contents[0].parts[0].text)))
     .mockResolvedValueOnce(unavailable(500)).mockResolvedValueOnce(unavailable(500));
   const result = await comment(createLLM(env, request), delivery);
-  expect(result).toEqual(highlight
-    ? [expect.any(String), 'llm', env.LLM_SECONDARY_MODEL] : [template(delivery), 'template']);
-  expect(request.mock.calls[0][0]).toContain(env.LLM_MODEL);
-  expect(request).toHaveBeenCalledTimes(highlight ? 3 : 2);
+  expect(result).toEqual([expect.any(String), 'llm', env.LLM_SECONDARY_MODEL]);
+  expect(request.mock.calls.map(([url]) => url.split('/models/')[1].split(':')[0]))
+    .toEqual([env.LLM_MODEL, backup, env.LLM_SECONDARY_MODEL]);
 });
 
 it.each(['failure', 'timeout', 'breaker', 'rpm', 'invalid output'])(
-  'after Gemma %s only the highlight spends Flash-Lite budget', async reason => {
+  'after Gemma %s ordinary and priority balls both reach Flash-Lite', async reason => {
     const request = vi.fn(() => unavailable(500));
     const llm = createLLM({ ...env, LLM_RPM: reason === 'rpm' ? '1' : '20' }, request);
     const warmup = reason === 'breaker' ? 5 : reason === 'rpm' ? 1 : 0;
     for (let i = 0; i < warmup; i++) await llm('commentary');
     request.mockClear();
-    request.mockImplementation(url => {
-      if (url.includes(env.LLM_SECONDARY_MODEL)) return response();
+    request.mockImplementation((url, { body }) => {
+      if (url.includes(env.LLM_SECONDARY_MODEL)) return response(JSON.parse(JSON.parse(body).contents[0].parts[0].text));
       if (reason === 'timeout') throw new DOMException('timeout', 'TimeoutError');
       if (reason === 'invalid output') return response('Arin Vale scores 9 runs off Rune Frost!');
       return unavailable(500);
     });
     const ordinary = { ...ball, batter_runs: 1, ball_in_over: 6 };
-    expect(await comment(llm, ordinary)).toEqual([template(ordinary), 'template']);
-    const models = () => request.mock.calls.map(([url]) => url.split('/models/')[1].split(':')[0]);
-    expect(models()).toEqual(warmup ? [backup] : [env.LLM_MODEL, backup]);
-    expect(await comment(llm)).toEqual([good, 'llm', env.LLM_SECONDARY_MODEL]);
-    const expected = warmup ? [backup] : [env.LLM_MODEL, backup];
-    if (reason !== 'rpm') expected.push(...expected);
-    expect(models()).toEqual([...expected, env.LLM_SECONDARY_MODEL]);
+    for (const delivery of [ordinary, ball]) {
+      expect(await comment(llm, delivery)).toEqual([expect.any(String), 'llm', env.LLM_SECONDARY_MODEL]);
+    }
+    expect((await usage())[env.LLM_SECONDARY_MODEL]).toBe(2);
   });
 
-it('detects crossing 50 and 100 only on the right ball for the batter and innings', async () => {
-  await pool.query(`
-    INSERT INTO balls (match_id, cycle, innings, batter_id, seq, batter_runs, extra_runs)
-    VALUES ('demo',1,1,'tigers-1',1,49,1), ('demo',1,1,'tigers-1',2,2,0),
-           ('demo',1,1,'tigers-1',3,48,0), ('demo',1,1,'tigers-1',4,1,0),
-           ('demo',1,2,'tigers-1',5,2,0), ('demo',1,1,'tigers-2',6,2,0)`);
-  const request = vi.fn((url, { body }) => !url.includes(env.LLM_SECONDARY_MODEL) ? unavailable(500)
-    : response(JSON.parse(JSON.parse(body).contents[0].parts[0].text)));
-  const llm = createLLM(env, request);
-  for (const [seq, batter_runs, source] of [[2, 2, 'llm'], [4, 1, 'llm'], [7, 1, 'template']]) {
-    expect((await comment(llm, { ...ball, score_after: 123, seq, batter_runs, ball_in_over: 6 }))[1]).toBe(source);
-  }
-  expect(await usage()).toEqual({ [env.LLM_MODEL]: 3, [backup]: 3, [env.LLM_SECONDARY_MODEL]: 2 });
+it('counts failed and concurrent ordinary attempts separately within 12 shared rolling starts', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  const request = vi.fn(() => response()).mockResolvedValueOnce(unavailable(503));
+  const llm = createLLM(live, request);
+  const ordinary = () => llm('commentary', '', '', { ...fallback, priority: false });
+  const priority = () => llm('commentary', '', '', fallback);
+  await ordinary();
+  now.mockReturnValue(2000);
+  await priority();
+  await Promise.all(Array.from({ length: 12 }, ordinary));
+  expect(request).toHaveBeenCalledTimes(9);
+  expect(await ordinary()).toBeNull();
+  await Promise.all([priority(), llm('ask'), llm('moderation')]);
+  expect(await priority()).toBeNull();
+  expect(await usage()).toEqual({ [env.LLM_SECONDARY_MODEL]: 12 });
+  now.mockReturnValue(60999);
+  expect(await ordinary()).toBeNull();
+  now.mockReturnValue(61000);
+  expect(await ordinary()).toMatchObject({ text: good });
+  expect(request).toHaveBeenCalledTimes(13);
+});
+
+it('keeps daily priority and Ask reserves as ordinary balls gain Flash-Lite access', async () => {
+  const llm = createLLM(live, () => response());
+  const used = count => pool.query(`
+    INSERT INTO ai_usage (day, model, llm_calls) VALUES ((now() AT TIME ZONE 'UTC')::date, $1, $2)
+    ON CONFLICT (day, model) DO UPDATE SET llm_calls = EXCLUDED.llm_calls`, [env.LLM_SECONDARY_MODEL, count]);
+  await used(262);
+  expect(await llm('commentary', '', '', { ...fallback, priority: false })).toBeNull();
+  await used(349);
+  expect(await llm('commentary', '', '', fallback)).toBeTruthy();
+  expect(await llm('commentary', '', '', fallback)).toBeNull();
+  expect(await llm('ask')).toBeTruthy();
+  expect(await llm('moderation')).toBeTruthy();
+  expect(await usage()).toEqual({ [env.LLM_SECONDARY_MODEL]: 352 });
 });
 
 it.each(['stale', 'disconnected'])('rechecks a %s job before fallback', async reason => {
@@ -291,11 +312,13 @@ it('runs four workers, holds 200, falls back on overflow and rechecks the room',
   const llm = vi.fn(() => pending);
   let connected = true;
   const write = vi.fn(async () => {});
-  const enqueue = createCommentaryQueue({ connected: () => connected, llm, write });
+  const onResult = vi.fn();
+  const enqueue = createCommentaryQueue({ connected: () => connected, llm, write, onResult });
   for (let seq = 1; seq <= 205; seq++) enqueue({ ...ball, seq });
   expect(llm).toHaveBeenCalledTimes(4);
   expect(write).toHaveBeenCalledTimes(1);
   expect(write.mock.calls[0]).toMatchObject([{ seq: 205 }, expect.any(String), 'template']);
+  expect(onResult).toHaveBeenCalledWith(env.LLM_MODEL, 'queue_full');
   connected = false;
   enqueue({ ...ball, seq: 206 });
   release({ text: good, model: env.LLM_MODEL });
@@ -318,20 +341,24 @@ it('checks whole words first, respects classification and falls back on errors o
 
 it('counts suppressed fallback events without logging ball data or provider bodies', async () => {
   const log = vi.fn();
-  const onMiss = createFallbackLog(log);
+  const onResult = createCommentaryLog(log);
   const request = vi.fn(() => response('untrusted content')).mockResolvedValueOnce(unavailable(503))
     .mockResolvedValueOnce(unavailable(429));
   const llm = createLLM(env, request);
   vi.useFakeTimers({ toFake: ['setTimeout'] });
   try {
     const run = () => new Promise(resolve => {
-      createCommentaryQueue({ llm, onMiss, connected: () => true, write: async () => resolve() })(ball);
+      createCommentaryQueue({ llm, onResult, connected: () => true, write: async () => resolve() })(ball);
     });
     await run();
     await run();
+    request.mockImplementation(() => response());
+    await run();
+    await run();
     expect(log).toHaveBeenCalledTimes(4);
-    vi.advanceTimersByTime(60000);
-    expect(log).toHaveBeenLastCalledWith('Commentary fallback counts', {
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(log).toHaveBeenLastCalledWith('Commentary counts', {
+      [env.LLM_MODEL + '/success']: 2,
       [env.LLM_MODEL + '/503']: 1, [backup + '/429']: 2,
       [env.LLM_MODEL + '/validation']: 1,
       [env.LLM_SECONDARY_MODEL + '/validation']: 2,
@@ -354,18 +381,33 @@ it.each([['LLM_RPM', 'rpm'], ['LLM_DAILY_BUDGET_REQUESTS', 'budget']])(
     expect(await usage()).toEqual({ [env.LLM_MODEL]: 4, [backup]: 1 });
   });
 
-it('rejects a missing wicket and reports skipped, timeout and validation separately', async () => {
+it('distinguishes stale jobs, configuration and reservation errors without sending a request', async () => {
+  const request = vi.fn();
+  const onMiss = vi.fn();
+  const llm = createLLM(env, request);
+  await comment(llm, { ...ball, created_at: 0 }, () => true, onMiss);
+  for (const config of [{ LLM_PROVIDER: 'none' }, { LLM_API_KEY: '' }, { LLM_TIMEOUT_MS: '0' }, { LLM_MODEL: '' }]) {
+    await createLLM({ ...env, ...config }, request)('commentary', '', '', { onMiss });
+  }
+  vi.spyOn(pool, 'query').mockRejectedValueOnce(new Error('private'));
+  await llm('commentary', '', '', { onMiss });
+  expect(onMiss.mock.calls.map(([, reason]) => reason))
+    .toEqual(['stale', 'disabled', 'missing_key', 'invalid_timeout', 'missing_model', 'admission_error']);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it('rejects a missing wicket and reports empty rooms, timeout and validation separately', async () => {
   const onMiss = vi.fn();
   const request = vi.fn(() => response('Rune Frost and Arin Vale.'))
     .mockRejectedValueOnce(new DOMException('private', 'TimeoutError'));
   const llm = createLLM(env, request);
   const run = connected => new Promise(resolve => {
-    createCommentaryQueue({ llm, onMiss, connected: () => connected, write: async (_, t, s) => resolve(s) })(
+    createCommentaryQueue({ llm, onResult: onMiss, connected: () => connected, write: async (_, t, s) => resolve(s) })(
       { ...ball, batter_runs: 0, is_wicket: true });
   });
   expect(await run(false)).toBe('template');
   expect(await run(true)).toBe('template');
-  expect(onMiss.mock.calls).toEqual([[env.LLM_MODEL, 'skipped'], [env.LLM_MODEL, 'timeout'],
+  expect(onMiss.mock.calls).toEqual([[env.LLM_MODEL, 'empty_room'], [env.LLM_MODEL, 'timeout'],
     [backup, 'validation'], [env.LLM_SECONDARY_MODEL, 'validation']]);
 });
 
@@ -382,7 +424,7 @@ it('leaves time for the secondary after a slow 503', async () => {
 });
 
 const live = { ...env, LLM_RPM: '24', LLM_DAILY_BUDGET_REQUESTS: '10000',
-  LLM_SECONDARY_RPM: '8', LLM_TIMEOUT_MS: '4000' };
+  LLM_SECONDARY_RPM: '12', LLM_TIMEOUT_MS: '4000' };
 
 it.each([[200, 22, 0], [503, 6, 22]])(
   'measures rolling attempts at 2.8s with Ask and moderation when 26B returns %i',
@@ -414,6 +456,25 @@ it.each([[200, 22, 0], [503, 6, 22]])(
       .filter(([, times]) => times.length).map(([model, times]) => [model, times.length])));
   });
 
+it('keeps Flash-Lite available for boundaries during a minute of ordinary Gemma misses', async () => {
+  const now = vi.spyOn(Date, 'now');
+  const onResult = vi.fn();
+  const llm = createLLM(live, (url, { body }) => url.includes(env.LLM_SECONDARY_MODEL)
+    ? response(JSON.parse(JSON.parse(body).contents[0].parts[0].text)) : unavailable(503));
+  const lines = [];
+  for (let seq = 1; seq <= 22; seq++) {
+    now.mockReturnValue(seq * 2800);
+    const delivery = { ...ball, seq, batter_runs: seq <= 18 ? 1 : 4 };
+    const [, source, model] = await comment(llm, delivery, () => true, onResult);
+    lines.push(model ?? source);
+  }
+  const flash = env.LLM_SECONDARY_MODEL;
+  expect(lines).toEqual([...Array(8).fill(flash), ...Array(10).fill('template'), ...Array(4).fill(flash)]);
+  await vi.waitFor(() => expect(onResult.mock.calls.filter(([, reason]) => reason === 'success'))
+    .toEqual(Array(12).fill([flash, 'success'])));
+  expect((await usage())[flash]).toBe(12);
+});
+
 it('keeps up at 2.8s with 4s primary timeouts and 3.9s backup responses', async () => {
   vi.useFakeTimers();
   try {
@@ -428,7 +489,7 @@ it('keeps up at 2.8s with 4s primary timeouts and 3.9s backup responses', async 
       if (url.includes(backup)) setTimeout(() => resolve(response('Arin Vale scores 1 run off Rune Frost!')), 3900);
     }));
     const lines = [];
-    const enqueue = createCommentaryQueue({ llm, connected: () => true, onMiss: vi.fn(),
+    const enqueue = createCommentaryQueue({ llm, connected: () => true, onResult: vi.fn(),
       write: async (b, _, source, model) => lines.push([b.seq, Date.now() - b.created_at, source, model]) });
     for (let seq = 1; seq <= 32; seq++) {
       enqueue({ ...ball, seq, batter_runs: 1 });

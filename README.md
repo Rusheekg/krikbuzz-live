@@ -52,18 +52,20 @@ With `LLM_PROVIDER=none` everything still works: commentary uses templates, Ask 
 
 The simulator schedules each ball from the previous tick's start. If a tick takes 2.8 seconds or longer, it waits a full interval before starting another. Ticks never overlap or catch up in bursts. The 20-second intermission is unchanged.
 
-After broadcast, four workers process commentary independently of the feed. A connected room gets one attempt with Gemma 26B per fresh ball. A failure, timeout, invalid line, quota limit or open breaker sends that ball directly to 31B. Neither model retries a 503. Only highlights can then use Flash-Lite. Empty rooms, overflow beyond 200 waiting balls, stale jobs and unusable responses get templates. Results expire ten seconds after the ball.
+After broadcast, four workers process commentary independently of the feed. A connected room gets one attempt with Gemma 26B per fresh ball. A failure, timeout, invalid line, quota limit or open breaker sends that ball directly to 31B. Neither model retries a 503. If both Gemmas miss, any fresh ball can try Flash-Lite once. Empty rooms, overflow beyond 200 waiting balls, stale jobs and unusable responses get templates. Results expire ten seconds after the ball.
 
 | Setting | Example | Effect |
 |---|---:|---|
 | `LLM_RPM` | 24 | Separate rolling 60-second limits for 26B and 31B, capped at 24 each |
 | `LLM_DAILY_BUDGET_REQUESTS` | 10000 | Separate UTC daily budgets, capped at 10,000 per Gemma model |
-| `LLM_SECONDARY_RPM` | 8 | Shared Flash-Lite limit, capped at 12. Commentary can use at most half, rounded down |
+| `LLM_SECONDARY_RPM` | 12 | Shared rolling 60-second limit, capped at 12. Ordinary commentary can use at most 8 |
 | `LLM_SECONDARY_DAILY_BUDGET` | 450 | Flash-Lite UTC daily budget, capped at 450 |
 | `LLM_SECONDARY_RESERVED` | 100 | Final Flash-Lite calls reserved for Ask and moderation |
 | `LLM_TIMEOUT_MS` | 4000 | Per request for commentary and Ask. Defaults to 2000. Ask returns its SQL answer after 1500 ms and moderation has a separate 2000 ms limit |
 
-Every outgoing attempt counts, including failures and timeouts. Limits never cause a wait. Only Flash-Lite holds back the last quarter of its commentary allowance for wickets, fours and sixes. Five consecutive failures open that model's breaker for 30 seconds before a single trial. A 429 pauses that model for `Retry-After` or 60 seconds by default.
+Every outgoing attempt counts, including failures and timeouts. Limits never cause a wait. Wickets, fours, sixes, Ask and moderation share the 12-attempt limit without using the eight ordinary slots. Of 450 daily calls, 100 are reserved for Ask and moderation. Ordinary commentary stops at 262 total calls, leaving the last 88 commentary calls for wickets, fours and sixes. Five consecutive failures open that model's breaker for 30 seconds before a single trial. A 429 pauses that model for `Retry-After` or 60 seconds by default.
+
+Each active minute, `Commentary counts` reports `model/success` for fresh, grounded lines and `model/reason` for misses. The first miss per model and reason also logs immediately. Look for `empty_room`, `stale`, `queue_full` or `startup_recovery` for queue decisions, `breaker_open` or `probe_pending` for breakers, and `disabled`, `missing_key`, `missing_model`, `invalid_timeout`, `admission_error` or `routing_error` for configuration and processing problems.
 
 ### Simulate endpoint
 
@@ -142,7 +144,7 @@ TODO — Verify uptime and test with a real screen reader.
 - **One process only.** The hub rooms, the simulator loop, the commentary queue, the HTTP rate-limit counters, the per-minute AI request window and the AI circuit breakers are all in memory. Run one replica. A restart resets the counters and breakers. The daily AI budget is in the database (`ai_usage`) and survives restarts.
 - **One match.** Only `demo` is seeded. A new match starts 20 s after one ends, and `seq` never resets.
 - **No G1 or G2** (above).
-- **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, only wickets, fours, sixes, 50s, 100s and innings or match endings can use Flash-Lite. Other balls get templates.
+- **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, every fresh ball in a connected room can try Flash-Lite within its shared limits. Remaining balls get templates.
 - **Ask is narrow.** Only nine fixed question shapes are matched by regular expressions. Other wording is refused.
 - **Moderation falls back to the blocklist.** If the LLM is off, slow or failing, only listed words are blocked.
 - **No password reset or email verification.** Signup has no rate limit of its own (login and Ask have one).
@@ -166,6 +168,6 @@ TODO — Verify uptime and test with a real screen reader.
 
 - `gemma-4-26b-a4b-it`: primary model for commentary.
 - `gemma-4-31b-it`: backup for every ball when 26B cannot provide a grounded line.
-- `gemini-3.5-flash-lite`: Ask phrasing, chat moderation and highlight commentary fallback.
+- `gemini-3.5-flash-lite`: Ask phrasing, chat moderation and commentary fallback for all deliveries.
 
 Commentary and Ask may only rephrase facts the code computed. Names, numbers and wording are checked before anything is shown, and a template or SQL answer is used otherwise. See [ARCHITECTURE.md](ARCHITECTURE.md).

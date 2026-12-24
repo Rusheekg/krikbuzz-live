@@ -2,10 +2,10 @@ import { pool } from './db.js';
 import { rephrase } from './grounding.js';
 import { broadcast, hasClients, messages } from './hub.js';
 
-export function createFallbackLog(log = console.warn) {
+export function createCommentaryLog(log = console.warn) {
   const counts = new Map();
   function summarize() {
-    log('Commentary fallback counts', Object.fromEntries(counts));
+    log('Commentary counts', Object.fromEntries(counts));
     counts.clear();
   }
   return (model, reason) => {
@@ -13,11 +13,11 @@ export function createFallbackLog(log = console.warn) {
     const key = model + '/' + reason;
     const count = (counts.get(key) ?? 0) + 1;
     counts.set(key, count);
-    if (count === 1) log('Commentary fallback', { model, reason });
+    if (count === 1 && reason !== 'success') log('Commentary fallback', { model, reason });
   };
 }
 
-const fallbackLog = createFallbackLog();
+const commentaryLog = createCommentaryLog();
 const primary = process.env.LLM_MODEL ?? 'gemma-4-26b-a4b-it';
 
 const extraTypes = { wide: 'wide', noball: 'no ball', bye: 'bye', legbye: 'leg bye' };
@@ -77,19 +77,6 @@ function hasOutcome(ball, text) {
   return ball.batter_runs > 0 || /\b(dot|no runs?|scoreless)\b/.test(words);
 }
 
-async function highlight(ball) {
-  const { match_id, cycle, innings, batter_id, seq, batter_runs } = ball;
-  if (ball.is_wicket || batter_runs === 4 || batter_runs === 6 || ball.inningsEnded) return true;
-  if (!batter_runs || ball.score_after < 50) return false;
-  // Count only this batter's runs before this delivery, even if newer balls
-  // have been committed while the commentary worker was busy.
-  const { rows: [{ before }] } = await pool.query(`
-    SELECT coalesce(sum(batter_runs), 0)::int AS before FROM balls
-    WHERE match_id=$1 AND cycle=$2 AND innings=$3 AND batter_id=$4 AND seq<$5`,
-  [match_id, cycle, innings, batter_id, seq]);
-  return [50, 100].some(mark => before < mark && before + batter_runs >= mark);
-}
-
 async function storeLine(ball, text, source, model = null) {
   const { match_id, seq } = ball;
   const { rowCount } = await pool.query(`
@@ -98,7 +85,7 @@ async function storeLine(ball, text, source, model = null) {
   if (rowCount) broadcast(match_id, messages.commentary(Number(seq), text, source), Number(seq));
 }
 
-export function createCommentaryQueue({ connected = hasClients, write = storeLine, llm, onMiss = fallbackLog } = {}) {
+export function createCommentaryQueue({ connected = hasClients, write = storeLine, llm, onResult = commentaryLog } = {}) {
   const waiting = [];
   let active = 0;
 
@@ -107,29 +94,34 @@ export function createCommentaryQueue({ connected = hasClients, write = storeLin
     const priority = ball.is_wicket || [4, 6].includes(ball.batter_runs);
     const names = ball.extra_type ? [ball.bowler] : [ball.batter, ball.bowler];
     const expires = new Date(ball.created_at).getTime() + 10_000;
-    const canAttempt = () => Date.now() < expires && connected(ball.match_id);
+    const skipReason = () => {
+      if (!Number.isFinite(expires) || Date.now() >= expires) return 'stale';
+      return connected(ball.match_id) ? null : 'empty_room';
+    };
     async function attempt(route) {
       const line = await rephrase('commentary', fact, names, vocabulary, llm, {
-        route, canAttempt, priority, expires, onMiss,
+        route, skipReason, priority, expires, onMiss: onResult,
       });
       if (!line || hasOutcome(ball, line.text)) return line;
-      onMiss(line.model, 'validation');
+      onResult(line.model, 'validation');
       return null;
     }
     let line;
     try {
-      if (canAttempt()) line = await attempt('primary');
-      else onMiss(primary, 'skipped');
-      if (!line && canAttempt()) line = await attempt('backup');
-      if (!line && canAttempt() && await highlight(ball) && canAttempt()) line = await attempt('flash');
+      const reason = skipReason();
+      if (reason) onResult(primary, reason);
+      else line = await attempt('primary');
+      if (!line && !skipReason()) line = await attempt('backup');
+      if (!line && !skipReason()) line = await attempt('flash');
     } catch {
-      // Even if a milestone lookup fails, finish the ball with its template.
-      onMiss(primary, 'skipped');
+      onResult(primary, 'routing_error');
       line = null;
     }
-    if (line && Date.now() < expires) await write(ball, line.text, 'llm', line.model);
-    else {
-      if (line) onMiss(line.model, 'timeout');
+    if (line && Date.now() < expires) {
+      await write(ball, line.text, 'llm', line.model);
+      onResult(line.model, 'success');
+    } else {
+      if (line) onResult(line.model, 'timeout');
       await write(ball, fallbackText, 'template');
     }
   }
@@ -147,8 +139,9 @@ export function createCommentaryQueue({ connected = hasClients, write = storeLin
   }
 
   return ball => {
-    if (!connected(ball.match_id) || waiting.length >= 200) {
-      onMiss(primary, 'skipped');
+    const empty = !connected(ball.match_id);
+    if (empty || waiting.length >= 200) {
+      onResult(primary, empty ? 'empty_room' : 'queue_full');
       write(ball, template(ball), 'template').catch(failed);
     } else if (active < 4) start(ball);
     else waiting.push(ball);
@@ -171,7 +164,7 @@ export async function recoverCommentary() {
       ORDER BY b.id LIMIT 200`, [after, last]);
     if (!rows.length) break;
     for (const ball of rows) {
-      fallbackLog(primary, 'skipped');
+      commentaryLog(primary, 'startup_recovery');
       await storeLine(ball, template(ball), 'template');
     }
     after = rows.at(-1).id;
