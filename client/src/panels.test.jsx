@@ -37,6 +37,7 @@ describe('Predictions', () => {
     render(<Predictions matchId="demo" bus={createBus()} resyncs={0} />);
     expect(await screen.findByText(/log in to predict/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '6–10' })).toBeDisabled();
+    expect(screen.getByText('Locks at the first ball of over 4.')).toBeInTheDocument();
   });
 
   it('labels the target over with an ordinal and notes partial-over scoring', async () => {

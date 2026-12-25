@@ -152,6 +152,7 @@ export default function Predictions({ matchId, bus, resyncs }) {
           <p className="pred-target">
             Next: <strong>{ordinal(t.over)} over</strong> of innings {t.innings}. How many runs will it have?
           </p>
+          {!myPick && <p className="note-quiet">Locks at the first ball of over {t.over}.</p>}
           <p className="note-quiet">If the innings ends mid-over, your pick is scored on the runs made in that part of the over.</p>
           {myPick ? (
             <div role="status" ref={pickEl} tabIndex={-1} className="pick-wrap">
