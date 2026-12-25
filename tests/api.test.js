@@ -7,6 +7,7 @@ import './testSchema.js';
 import { pool } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { nextDelivery } from '../server/sim.js';
+import { REFUSAL } from '../server/ask.js';
 
 let api, fan, admin, id, path;
 const signup = { name: 'Test', email: 'signup@example.test', password: 'Test1' + randomUUID() };
@@ -231,9 +232,8 @@ it('validates Ask and limits public refusals to ten per IP', async () => {
   const url = path + '/ask';
   await request(createApp()).post(url).send({ question: '' }).expect(400);
   for (let i = 0; i < 10; i++) {
-    await api.post(url).send(ask).expect(200, {
-      answer: "I can't answer that from the match data.", grounded: false,
-    });
+    const { body } = await api.post(url).send(ask).expect(200);
+    expect(body).toEqual({ answer: REFUSAL, grounded: false });
   }
   await api.post(url).send(ask).expect(429);
 });

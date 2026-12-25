@@ -97,7 +97,7 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 5. **Over completes.** In the transaction that stores the sixth legal ball or the delivery ending the innings, mark only the over's `locked` predictions `scored`. Set `actual_runs`, `points` and `scored_at`. At innings end also settle predictions for overs that never started. After commit broadcast `over_scored` for the played over and `leaderboard`.
 6. **Prediction request.** One transaction: lock the match row, check the target over has not started and the cycle matches, insert with status `open`. The unique key `(match_id, cycle, user_id, innings, over_no)` is the final guard against double predictions.
 7. **Chat.** Auth (fan or admin), then rate limit (5 messages per 10 s per user per match), then async moderation. Immediately reject whole-word English or common Hindi blocklist matches. Otherwise request LLM classification. If unavailable, invalid or failed, the blocklist result stands. Abuse returns 422 without storage or broadcast. Success inserts and broadcasts `chat`.
-8. **Ask.** Intent matcher maps the question to a supported intent; if it finds none, the LLM may name one (section 5.2). Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. If phrasing has not finished within 1500 ms, the template answer is returned. Unsupported questions get a refusal.
+8. **Ask.** Intent matcher maps the question (English or Hinglish) to a supported intent; if it finds none, the LLM may name one (section 5.2). Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. If phrasing has not finished within 1500 ms, the template answer is returned. Unsupported questions get a refusal.
 9. **Heartbeat.** Server pings every 15 s and terminates sockets with no pong by the next interval. Dead sockets are removed from the room on close.
 
 ### 3.3 Repo layout
@@ -227,7 +227,7 @@ M6a uses the Google Gemini API with `LLM_PROVIDER=google` or `gemini`. Use `none
 - Count successful fresh, grounded commentary lines by model. Count misses by model and reason, naming each skip cause separately, including unsuccessful attempts before fallback. Log the first of each miss pair per minute and summarize successes and misses after each active minute. Exclude prompts, responses, credentials and user data.
 - Start commentary requests only while a client is connected to the match and the ball is under 10 seconds old. Try 26B on every eligible ball, then 31B only if 26B fails, times out, is blocked or fails grounding. Never retry the same model, including on HTTP 503. Recheck freshness, room, breaker and limits before every attempt.
 - If neither Gemma supplies a usable line, try Flash-Lite once for any eligible ball, including ordinary deliveries. Use a template whenever Flash-Lite cannot provide a valid line. Discard stale results.
-- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Cap commentary requests at the remaining ten-second freshness window. On wickets, fours and sixes leave up to three seconds for Flash-Lite (at most half the remaining time and at most one request timeout). Ask also has a fixed 1500 ms phrasing deadline: past it the SQL template answer is returned and the late reply is discarded. Ask classification has its own 1500 ms deadline: past it the question is refused. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
+- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Cap commentary requests at the remaining ten-second freshness window. On wickets, fours and sixes leave up to three seconds for Flash-Lite (at most half the remaining time and at most one request timeout). Ask also has a fixed 1500 ms phrasing deadline: past it the SQL template answer is returned and the late reply is discarded. Ask classification has its own 4000 ms deadline: past it the question is refused. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
 - Each model has its own breaker. Five consecutive failed requests open it for 30 seconds. Allow one trial after that interval. Success resets the failure count and closes the breaker. A failed trial opens it again. HTTP 429 also pauses only that model for `Retry-After` (seconds or HTTP date), defaulting to 60 seconds.
 - Both models may only rephrase a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Ask falls back to its SQL-derived answer. A question the matcher does not recognise goes to the provider only for classification (section 5.2).
 
@@ -247,23 +247,26 @@ Only these intents are supported. Use SQL for the requested match's current cycl
 | `leaderboard_leader` | First row of the current leaderboard |
 | `who_is_batting` | Striker and non-striker while live |
 | `current_bowler` | The match's current bowler while live |
+| `last_over_bowler` | Bowler of the most recently finished over (same over as `last_over_runs`) |
+| `last_wicket` | Batter dismissed by the most recent wicket delivery and its bowler |
+| `wickets_fallen` | Wickets in the current innings; says so plainly when none have fallen |
 
 Break ties by name. The LLM receives only the computed fact for phrasing.
 
-The intent matcher needs no LLM. It drops filler ("may I know", "can you tell me", "right now", "please"), maps synonyms (batsman, previous, standings, asking rate) and then requires the whole remaining question to match one intent. Any extra word leaves it unmatched.
+The intent matcher needs no LLM. It drops filler ("may I know", "can you tell me", "right now", "please"), maps English and Roman-letter Hinglish key words to a canonical set (batsman, previous, standings, asking rate, "kitne", "kaun", "aakhri", "dala", "gira", "chahiye") and then requires that set to equal one intent's required words plus any of its optional ones. Any other word leaves it unmatched. Hindi in Devanagari goes to the classifier.
 
-Only when it finds nothing, and the question is at most 200 characters, the LLM is asked to classify it as exactly one intent above or `NONE`. Questions that name a player, or contain words for predictions, opinions, numbered or other overs, or unsupported statistics (fours, sixes, economy, strike rate, weather and the like), are refused without asking:
+Only when it finds nothing, and the question is at most 200 characters, the LLM is asked to classify it as exactly one intent above or `NONE`. The question may be English, Hinglish or Hindi, with speech-to-text mistakes. Questions that name a player, or contain words for predictions or who will win ("kaun jeetega", "kaun jeet raha hai"), opinions, numbered or other overs, or unsupported statistics (fours, sixes, economy, strike rate, weather and the like), are refused without asking:
 
 - The question is untrusted text. Instructions inside it are ignored.
 - The reply is accepted only if it is exactly one intent name. It selects the query and is never shown. The LLM supplies no facts or numbers.
 - Questions about the future, weather, other matches, a particular over or player, or anything the intents cannot fully answer must be `NONE`.
-- `NONE`, any other reply, a timeout (1500 ms), an error or a rate or budget limit gives the refusal.
+- `NONE`, any other reply, a timeout (4000 ms), an error or a rate or budget limit gives the refusal.
 - It uses the Ask limits, Flash-Lite quota and reserve in section 5.1. Every attempt is counted.
 - A failed classification logs one fixed reason code (for example `timeout`, `rpm`, `429`, `budget`, `NONE`, `disabled`). The question, the reply, error text and secrets are never logged.
 
 ### 5.3 Voice Ask (bonus)
 
-Client only, with no API change. A mic button next to the Ask box uses the browser `SpeechRecognition` / `webkitSpeechRecognition` API (`en-IN`). Interim words fill the question box (up to 200 characters) as they are spoken, and the transcript is submitted through the existing Ask flow. A new voice question clears the old question and answer and uses a new recognition object. Listening stops after 8 seconds. Words without a final result are submitted once. A session with no words never ends silently.
+Client only, with no API change. A mic button next to the Ask box uses the browser `SpeechRecognition` / `webkitSpeechRecognition` API (`en-IN`). Interim words fill the question box (up to 200 characters) as they are spoken, and the transcript is submitted through the existing Ask flow. A new voice question clears the old question and answer and uses a new recognition object. The client shows "Starting mic" until the browser fires `audiostart` (a separate 5 second limit applies if it never does), then "Listening". Listening stops 8 seconds after `audiostart`, or 1.5 seconds after the last new words, and the words are submitted once. A session that ends within 2 seconds with no words and no permission error is retried once with a new recognition object. A session with no words never ends silently. With `?voicedebug=1` in the page URL the client shows event names, error codes and times under the box, never what was said.
 
 - On iOS nothing is read aloud. Elsewhere only answers to voice questions are read aloud with `speechSynthesis`, with a button to stop. Leaving the Ask tab or asking again also stops it.
 - Show and announce listening, permission denied, nothing heard and other errors.
@@ -306,7 +309,7 @@ GET balls includes nullable `commentary`, `commentary_source` and `commentary_mo
 
 `state` is additive and read-only, for the match screen hero. It reads one snapshot of the current cycle. `batters` are the striker then non-striker with runs and balls faced (wides are not balls faced) in the current innings, and `bowler` has the current bowler's legal-ball overs, runs conceded and wicket deliveries in that innings. During intermission `batters` is `[]` and `bowler` is null. `innings_scores` lists every innings of the cycle in order; while live, the current innings comes from the match row, even before its first ball. The client reloads it after live balls; the WebSocket message stays unchanged.
 
-Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the match data.","grounded":false}`.
+Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the match data. You can ask about the top scorer, top wicket taker, score, run rate, overs bowled, required run rate, last over runs or bowler, last wicket, wickets fallen, who is batting or bowling, or the leaderboard leader.","grounded":false}`. The shape is unchanged; the text lists what can be asked, and clients show it as sent.
 
 ### 6.1 WebSocket messages (server to client)
 

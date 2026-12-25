@@ -150,7 +150,7 @@ describe('Ask', () => {
   it('marks a grounded answer and clearly refuses an unsupported question', async () => {
     mockFetch({
       'POST /ask': init => (JSON.parse(init.body).question === 'Who wins?'
-        ? ok({ answer: "I can't answer that from the match data.", grounded: false })
+        ? ok({ answer: "I can't answer that from the match data. You can ask about the top scorer or the score.", grounded: false })
         : ok({ answer: 'Arin Vale has 31 runs.', grounded: true })),
     });
     render(<Ask matchId="demo" />);
@@ -159,7 +159,7 @@ describe('Ask', () => {
     expect(screen.getByText(/^Grounded:/)).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/your question/i), { target: { value: 'Who wins?' } });
     fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
-    expect(await screen.findByText(/match data cannot answer that/i)).toBeInTheDocument();
+    expect(await screen.findByText(/You can ask about the top scorer/i)).toBeInTheDocument();
     expect(screen.getByText(/^Not grounded/)).toBeInTheDocument();
   });
 
@@ -188,6 +188,8 @@ describe('Voice ask', () => {
   const status = () => screen.getByTestId('voice-status');
   const mic = () => screen.getByRole('button', { name: 'Ask by voice' });
   const answer = { answer: 'Arin Vale has 31 runs.', grounded: true };
+  const audio = () => act(() => heard.onaudiostart());
+  const later = ms => act(() => vi.advanceTimersByTime(ms));
 
   beforeEach(() => {
     heard = null;
@@ -214,7 +216,10 @@ describe('Voice ask', () => {
     render(<Ask matchId="demo" />);
     fireEvent.click(mic());
     expect(heard.lang).toBe('en-IN');
-    expect(screen.getByTestId('voice-status')).toHaveTextContent('Listening');
+    expect(status()).toHaveTextContent('Starting mic');
+    audio();
+    expect(status()).toHaveTextContent('Listening');
+    expect(status()).not.toHaveTextContent('Starting');
     await say('who is the top scorer');
     expect(screen.getByLabelText(/your question/i)).toHaveValue('who is the top scorer');
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ question: 'who is the top scorer' });
@@ -240,8 +245,11 @@ describe('Voice ask', () => {
     ['audio-capture', /no microphone/i],
     ['network', /voice input did not work/i],
   ])('explains a %s error', (error, message) => {
+    vi.useFakeTimers();
     render(<Ask matchId="demo" />);
     fireEvent.click(mic());
+    audio();
+    later(2000);
     act(() => heard.onerror({ error }));
     expect(heard.onend).toBeNull();
     expect(screen.getByTestId('voice-status')).toHaveTextContent(message);
@@ -286,22 +294,130 @@ describe('Voice ask', () => {
     ['is aborted by the browser', rec => rec.onerror({ error: 'aborted' })],
     ['is stopped by the user', () => fireEvent.click(screen.getByRole('button', { name: 'Stop listening' }))],
   ])('says nothing was heard when listening %s', (_, finish) => {
+    vi.useFakeTimers();
     render(<Ask matchId="demo" />);
     fireEvent.click(mic());
+    audio();
+    later(2000);
     act(() => { finish(heard); });
     expect(status()).toHaveTextContent(NOTHING);
     expect(mic()).toBeEnabled();
   });
 
-  it('gives up after 8 seconds', () => {
+  it('gives up 8 seconds after the microphone starts', () => {
     vi.useFakeTimers();
     render(<Ask matchId="demo" />);
     fireEvent.click(mic());
-    act(() => vi.advanceTimersByTime(7999));
+    later(3000);
+    audio();
+    later(7999);
     expect(status()).toHaveTextContent('Listening');
-    act(() => vi.advanceTimersByTime(1));
+    later(1);
     expect(status()).toHaveTextContent(NOTHING);
     expect(heard.aborted).toBe(true);
+  });
+
+  it('says so when the microphone never starts', () => {
+    vi.useFakeTimers();
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    later(4999);
+    expect(status()).toHaveTextContent('Starting mic');
+    later(1);
+    expect(status()).toHaveTextContent(/microphone did not start/i);
+    expect(mic()).toBeEnabled();
+  });
+
+  it('submits once after 1.5 seconds without new words', async () => {
+    vi.useFakeTimers();
+    const fetch = mockFetch({ 'POST /ask': ok(answer) });
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    audio();
+    await say('what is the', false);
+    later(1000);
+    await say('what is the score', false);
+    later(1499);
+    expect(fetch).not.toHaveBeenCalled();
+    const recognition = heard;
+    later(1);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ question: 'what is the score' });
+    expect(recognition.aborted).toBe(true);
+    expect(recognition.onend).toBeNull();
+    later(20000);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('does not submit twice when the browser ends after a final result', async () => {
+    const fetch = mockFetch({ 'POST /ask': ok(answer) });
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    const { onend } = heard;
+    await say('score');
+    expect(onend).not.toBeNull();
+    expect(heard.onend).toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('retries once when a session ends within 2 seconds with nothing', () => {
+    vi.useFakeTimers();
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    const first = heard;
+    audio();
+    later(500);
+    act(() => first.onend());
+    expect(heard).not.toBe(first);
+    expect(first.aborted).toBe(true);
+    expect(status()).toHaveTextContent('Starting mic');
+    expect(screen.getByRole('button', { name: 'Stop listening' })).toBeEnabled();
+    const second = heard;
+    act(() => second.onerror({ error: 'no-speech' }));
+    expect(heard).toBe(second);
+    expect(status()).toHaveTextContent(NOTHING);
+  });
+
+  it('does not retry after a permission error, a late end or the stop button', () => {
+    vi.useFakeTimers();
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    const denied = heard;
+    act(() => denied.onerror({ error: 'not-allowed' }));
+    expect(heard).toBe(denied);
+    expect(status()).toHaveTextContent(/permission was denied/i);
+    fireEvent.click(mic());
+    const late = heard;
+    later(2000);
+    act(() => late.onend());
+    expect(heard).toBe(late);
+    expect(status()).toHaveTextContent(NOTHING);
+    fireEvent.click(mic());
+    const stopped = heard;
+    fireEvent.click(screen.getByRole('button', { name: 'Stop listening' }));
+    expect(heard).toBe(stopped);
+    expect(status()).toHaveTextContent(NOTHING);
+  });
+
+  it('shows event names, error codes and times only with ?voicedebug=1, never what was said', async () => {
+    mockFetch({ 'POST /ask': ok(answer) });
+    const { unmount } = render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    expect(screen.queryByTestId('voice-debug')).toBeNull();
+    unmount();
+    window.history.pushState({}, '', '/?voicedebug=1');
+    try {
+      render(<Ask matchId="demo" />);
+      fireEvent.click(mic());
+      audio();
+      await say('secret words', false);
+      act(() => heard.onerror({ error: 'network' }));
+      const text = screen.getByTestId('voice-debug').textContent;
+      expect(text).toMatch(/tap \+\d+ms.*start \+\d+ms.*audiostart \+\d+ms.*result \+\d+ms.*error network \+\d+ms/);
+      expect(text).not.toMatch(/secret/);
+    } finally {
+      window.history.pushState({}, '', '/');
+    }
   });
 
   it('makes no speechSynthesis calls on iOS', async () => {

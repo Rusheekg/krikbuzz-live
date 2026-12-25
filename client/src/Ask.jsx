@@ -15,8 +15,6 @@ export const EXAMPLES = [
   ['Who is leading the leaderboard?', 'Leaderboard'],
 ];
 
-const UNSUPPORTED = "The match data cannot answer that. I only answer from this match's scores, balls and leaderboard.";
-
 export default function Ask({ matchId, active = true }) {
   const id = useId();
   const [question, setQuestion] = useState('');
@@ -43,7 +41,7 @@ export default function Ask({ matchId, active = true }) {
     try {
       const result = await postAsk(matchId, q);
       setState({ status: 'done', asked: q, result, error: '' });
-      if (spoken && shown.current && run === latest.current) voice.speak(result.grounded ? result.answer : UNSUPPORTED);
+      if (spoken && shown.current && run === latest.current) voice.speak(result.answer);
     } catch (error) {
       setState({ status: 'error', asked: q, result: null, error: askError(error) });
     }
@@ -84,9 +82,10 @@ export default function Ask({ matchId, active = true }) {
         </div>
       </form>
       <div role="status" aria-live="polite" data-testid="voice-status">
-        {voice.listening && <p className="note-quiet">Listening… ask your question.</p>}
+        {voice.listening && <p className="note-quiet">{voice.started ? 'Listening… ask your question.' : 'Starting mic…'}</p>}
         {voice.error && <p className="notice notice-error">{voice.error}</p>}
       </div>
+      {voice.debug && <p className="note-quiet" data-testid="voice-debug">Voice debug: {voice.debug.join(' · ')}</p>}
       {voice.speaking && <button type="button" className="btn btn-small" onClick={voice.stop}>Stop reading</button>}
       <div className="answer" role="status" aria-live="polite">
         {status === 'loading' && (
@@ -111,7 +110,7 @@ export default function Ask({ matchId, active = true }) {
         {status === 'done' && !result.grounded && (
           <div className="answer-card is-unsupported">
             <p className="asked">You asked: {state.asked}</p>
-            <p className="answer-text">{UNSUPPORTED}</p>
+            <p className="answer-text">{result.answer}</p>
             <p className="badge badge-warn">Not grounded: no answer given</p>
           </div>
         )}

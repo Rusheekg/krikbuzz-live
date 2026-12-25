@@ -4,7 +4,7 @@ import './testSchema.js';
 import { pool } from '../server/db.js';
 import { createApp } from '../server/app.js';
 import { createLLM } from '../server/ai.js';
-import { answerQuestion, matchIntent, PHRASE_DEADLINE_MS } from '../server/ask.js';
+import { answerQuestion, CLASSIFY_DEADLINE_MS, matchIntent, PHRASE_DEADLINE_MS, REFUSAL } from '../server/ask.js';
 
 beforeAll(async () => {
   await pool.query(`
@@ -43,6 +43,9 @@ it.each([
   ['leaderboard_leader', 'Who leads the leaderboard?', 'Demo Fan leads the leaderboard with 3 points.'],
   ['who_is_batting', "Who's batting now?", 'Arin Vale and Savi Quill are batting.'],
   ['current_bowler', 'Who is bowling right now?', 'BOWLER is bowling.'],
+  ['last_over_bowler', 'Who bowled the last over?', 'Rune Frost bowled the last over.'],
+  ['last_wicket', 'Who was the last wicket?', 'The last wicket was Niko Thorne, off the bowling of Rune Frost.'],
+  ['wickets_fallen', 'How many wickets have fallen?', '1 wicket has fallen.'],
 ])('answers %s from this cycle with the provider disabled', async (intent, question, answer) => {
   const { rows: [{ name }] } = await pool.query(
     "SELECT p.name FROM matches m JOIN players p ON p.id=m.bowler_id WHERE m.id='demo'");
@@ -63,7 +66,7 @@ it('does not pass questions, unsupported requests or invented facts through to t
   for (let i = 0; i < 2; i++) expect((await ask()).answer).toBe('Zev Alder is the top scorer with 12 runs.');
 });
 
-const refusal = { grounded: false, answer: "I can't answer that from the match data." };
+const refusal = { grounded: false, answer: REFUSAL };
 const wickets = 'Rune Frost is the top wicket taker with 1 wicket.';
 
 it('asks the model for a type only when no pattern matches, then answers from SQL', async () => {
@@ -133,12 +136,26 @@ it('returns the SQL answer when phrasing takes longer than 1500 ms', async () =>
   expect(await answerQuestion('demo', 'top_scorer', failing)).toEqual({ answer: template, grounded: true });
 });
 
+it('lists what can be asked when it refuses', () => {
+  expect(REFUSAL).toMatch(/^I can't answer that from the match data\. You can ask about /);
+  for (const topic of ['top scorer', 'wickets fallen', 'last wicket', 'bowling', 'leaderboard']) expect(REFUSAL).toContain(topic);
+});
+
+it('gives classification 4 seconds, longer than the old 1500 ms', async () => {
+  expect(CLASSIFY_DEADLINE_MS).toBe(4000);
+  const llm = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => setTimeout(resolve, 1800, { text: 'top_wicket_taker' })))
+    .mockResolvedValue(null);
+  expect(await answerQuestion('demo', 'Who is the top wickets?', llm)).toEqual({ grounded: true, answer: wickets });
+});
+
 it('handles a fresh cycle without borrowing previous leaders, overs or target', async () => {
-  await pool.query("UPDATE matches SET cycle=3, innings=1, target=NULL WHERE id='demo'");
+  await pool.query("UPDATE matches SET cycle=3, innings=1, target=NULL, wickets=0 WHERE id='demo'");
   for (const [question, answer] of [
     ['top_scorer', 'No deliveries yet.'], ['top_wicket_taker', 'No wickets yet.'],
     ['last_over_runs', 'No over has finished yet.'], ['leaderboard_leader', 'The leaderboard is empty.'],
-    ['required_run_rate', 'There is no active chase.'],
+    ['required_run_rate', 'There is no active chase.'], ['last_over_bowler', 'No over has finished yet.'],
+    ['last_wicket', 'No wickets yet.'], ['wickets_fallen', 'No wickets have fallen yet.'],
   ]) expect(await answerQuestion('demo', question)).toEqual({ answer, grounded: true });
 });
 
@@ -220,4 +237,49 @@ it('logs why classification failed, without the question or provider details', a
   expect(warn.mock.calls.flat()).toEqual(['rpm', '429', 'budget', 'timeout', 'NONE', 'invalid reply', 'error', 'timeout']
     .map(reason => `ask classification failed: ${reason}`));
   warn.mockRestore();
+});
+
+it.each([
+  ['top_scorer', ['sabse zyada run kisne banaye', 'kisne sabse zyada run banaye hain', 'top scorer kaun hai', 'sabse jyada run kiske hain']],
+  ['top_wicket_taker', ['sabse zyada wicket kiske hain', 'sabse zyada wicket kisne liye', 'top wicket taker kaun hai',
+    'kis bowler ne sabse zyada wicket liye']],
+  ['current_score', ['score kya hai', 'kitne run hue', 'abhi score kya hai', 'score batao', 'how many runs so far']],
+  ['run_rate', ['run rate kya hai', 'abhi ka run rate batao', 'current run rate kitna hai']],
+  ['overs_bowled', ['kitne over ho gaye', 'kitne over hue', 'kitne over dale gaye', 'kaun sa over chal raha hai']],
+  ['required_run_rate', ['jeetne ke liye run rate kitna chahiye', 'required run rate kitna hai', 'kitna run rate chahiye']],
+  ['last_over_runs', ['last over mein kitne run aaye', 'aakhri over mein kitne run bane', 'pichle over mein kitne run hue']],
+  ['last_over_bowler', ['who has bowled the last over', 'who bowled the previous over', 'last over bowler', 'last over kisne dala',
+    'aakhri over kisne dala', 'last over ka bowler kaun hai']],
+  ['leaderboard_leader', ['leaderboard mein kaun aage hai', 'leaderboard batao', 'leaderboard me kaun top par hai']],
+  ['who_is_batting', ['kaun batting kar raha hai', 'abhi kaun batting kar raha hai', 'batting kaun kar raha hai', 'batsman kaun hai']],
+  ['current_bowler', ['abhi bowling kaun kar raha hai', 'bowler kaun hai', 'kaun bowling kar raha hai', 'gendbaaz kaun hai',
+    'who is the bowler right now', 'who is bowling this over', 'may I know who is bowling']],
+  ['last_wicket', ['aakhri wicket kiska gira', 'last wicket kisne liya', 'who was the last wicket taker', 'who got out last',
+    'last wicket', 'who was the last batter out']],
+  ['wickets_fallen', ['kitne wickets gire', 'kitne wicket gaye hain', 'wicket kitne gire', 'how many wickets', 'wickets down',
+    'how many wickets have fallen so far', 'number of wickets lost']],
+])('matches English and Hinglish wording of %s', (intent, questions) => {
+  for (const question of questions) expect(matchIntent(question), question).toBe(intent);
+});
+
+it.each([
+  'kaun jeetega', 'kaun jeet raha hai', 'who will win', 'who is winning the match', 'Arin Vale kitne run bana chuka hai',
+  'kaun sa batsman sabse accha hai', 'agle over mein kitne run honge', 'second over mein kitne run bane',
+  'sabse zyada chhakke kisne mare', 'economy rate kya hai', 'sabse zyada four kisne mare', 'last 3 overs ka score',
+  'Who bowled the first over?', 'who will bowl next', 'is Zev bowling', 'is it going to rain',
+])('refuses %s without asking the model', async question => {
+  expect(matchIntent(question)).toBeUndefined();
+  const llm = vi.fn(async () => ({ text: 'current_score' }));
+  expect(await answerQuestion('demo', question, llm)).toEqual(refusal);
+  expect(llm).not.toHaveBeenCalled();
+});
+
+it('offers every type to the model and allows Hinglish and speech mistakes', async () => {
+  const llm = vi.fn().mockResolvedValueOnce({ text: 'last_wicket' }).mockResolvedValue(null);
+  await answerQuestion('demo', 'pichla out hone wala player kaun tha', llm);
+  const prompt = llm.mock.calls[0][1];
+  for (const type of ['top_scorer', 'top_wicket_taker', 'current_score', 'run_rate', 'overs_bowled', 'required_run_rate',
+    'last_over_runs', 'last_over_bowler', 'leaderboard_leader', 'who_is_batting', 'current_bowler', 'last_wicket',
+    'wickets_fallen', 'NONE']) expect(prompt).toContain(type + ':');
+  expect(prompt).toMatch(/English, Hinglish .*or Hindi.*speech-to-text/);
 });
