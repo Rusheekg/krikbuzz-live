@@ -250,12 +250,13 @@ Only these intents are supported. Use SQL for the requested match's current cycl
 | `last_over_bowler` | Bowler of the most recently finished over (same over as `last_over_runs`) |
 | `last_wicket` | Batter dismissed by the most recent wicket delivery and its bowler |
 | `wickets_fallen` | Wickets in the current innings; says so plainly when none have fallen |
+| `match_status` | Match over: the result (winner and margin, or tie). Second innings: score, target, runs needed and balls left. First innings: "No winner yet" and the score. Never a prediction |
 
 Break ties by name. The LLM receives only the computed fact for phrasing.
 
-The intent matcher needs no LLM. It drops filler ("may I know", "can you tell me", "right now", "please"), maps English and Roman-letter Hinglish key words to a canonical set (batsman, previous, standings, asking rate, "kitne", "kaun", "aakhri", "dala", "gira", "chahiye") and then requires that set to equal one intent's required words plus any of its optional ones. Any other word leaves it unmatched. Hindi in Devanagari goes to the classifier.
+The intent matcher needs no LLM. It drops filler ("may I know", "can you tell me", "right now", "please"), maps English, Roman-letter Hinglish and Roman-letter Telugu key words to a canonical set (batsman, previous, standings, asking rate, "kitne", "kaun", "aakhri", "dala", "gira", "chahiye") and then requires that set to equal one intent's required words plus any of its optional ones. Any other word leaves it unmatched. Hindi in Devanagari goes to the classifier.
 
-Only when it finds nothing, and the question is at most 200 characters, the LLM is asked to classify it as exactly one intent above or `NONE`. The question may be English, Hinglish or Hindi, with speech-to-text mistakes. Questions that name a player, or contain words for predictions or who will win ("kaun jeetega", "kaun jeet raha hai"), opinions, numbered or other overs, or unsupported statistics (fours, sixes, economy, strike rate, weather and the like), are refused without asking:
+Only when it finds nothing, and the question is at most 200 characters, the LLM is asked to classify it as exactly one intent above or `NONE`. The question may be English, Hinglish or Hindi, with speech-to-text mistakes. Questions that name a player, or contain words for predictions or who will win ("kaun jeetega", "who will win"; "who is winning" and "kaun jeet raha hai" are `match_status`), opinions, numbered or other overs, or unsupported statistics (fours, sixes, economy, strike rate, weather and the like), are refused without asking:
 
 - The question is untrusted text. Instructions inside it are ignored.
 - The reply is accepted only if it is exactly one intent name. It selects the query and is never shown. The LLM supplies no facts or numbers.
@@ -309,7 +310,7 @@ GET balls includes nullable `commentary`, `commentary_source` and `commentary_mo
 
 `state` is additive and read-only, for the match screen hero. It reads one snapshot of the current cycle. `batters` are the striker then non-striker with runs and balls faced (wides are not balls faced) in the current innings, and `bowler` has the current bowler's legal-ball overs, runs conceded and wicket deliveries in that innings. During intermission `batters` is `[]` and `bowler` is null. `innings_scores` lists every innings of the cycle in order; while live, the current innings comes from the match row, even before its first ball. The client reloads it after live balls; the WebSocket message stays unchanged.
 
-Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the match data. You can ask about the top scorer, top wicket taker, score, run rate, overs bowled, required run rate, last over runs or bowler, last wicket, wickets fallen, who is batting or bowling, or the leaderboard leader.","grounded":false}`. The shape is unchanged; the text lists what can be asked, and clients show it as sent.
+Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the match data. You can ask about the top scorer, top wicket taker, score, run rate, overs bowled, required run rate, last over runs or bowler, last wicket, wickets fallen, who is batting or bowling, who is winning or won, or the leaderboard leader.","grounded":false}`. The shape is unchanged; the text lists what can be asked, and clients show it as sent.
 
 ### 6.1 WebSocket messages (server to client)
 

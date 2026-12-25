@@ -46,6 +46,7 @@ it.each([
   ['last_over_bowler', 'Who bowled the last over?', 'Rune Frost bowled the last over.'],
   ['last_wicket', 'Who was the last wicket?', 'The last wicket was Niko Thorne, off the bowling of Rune Frost.'],
   ['wickets_fallen', 'How many wickets have fallen?', '1 wicket has fallen.'],
+  ['match_status', 'Who is winning?', 'Tigers are 13/1, chasing 125. They need 112 runs from 112 balls.'],
 ])('answers %s from this cycle with the provider disabled', async (intent, question, answer) => {
   const { rows: [{ name }] } = await pool.query(
     "SELECT p.name FROM matches m JOIN players p ON p.id=m.bowler_id WHERE m.id='demo'");
@@ -149,6 +150,20 @@ it('gives classification 4 seconds, longer than the old 1500 ms', async () => {
   expect(await answerQuestion('demo', 'Who is the top wickets?', llm)).toEqual({ grounded: true, answer: wickets });
 });
 
+it('gives the result when the match is over, a tie included, and never predicts', async () => {
+  const set = (runs, wickets, balls) => pool.query(
+    "UPDATE matches SET status='intermission', runs=$1, wickets=$2, legal_balls=$3 WHERE id='demo'", [runs, wickets, balls]);
+  const status = async () => (await answerQuestion('demo', 'who won')).answer;
+  await set(125, 3, 70);
+  expect(await status()).toBe('Tigers won by 7 wickets.');
+  await set(100, 8, 120);
+  expect(await status()).toBe('Lions won by 24 runs.');
+  await set(124, 8, 120);
+  expect(await status()).toBe('The match was tied.');
+  await pool.query("UPDATE matches SET status='live', runs=13, wickets=1, legal_balls=8 WHERE id='demo'");
+  expect(await status()).toMatch(/^Tigers are 13\/1, chasing 125\./);
+});
+
 it('handles a fresh cycle without borrowing previous leaders, overs or target', async () => {
   await pool.query("UPDATE matches SET cycle=3, innings=1, target=NULL, wickets=0 WHERE id='demo'");
   for (const [question, answer] of [
@@ -156,6 +171,7 @@ it('handles a fresh cycle without borrowing previous leaders, overs or target', 
     ['last_over_runs', 'No over has finished yet.'], ['leaderboard_leader', 'The leaderboard is empty.'],
     ['required_run_rate', 'There is no active chase.'], ['last_over_bowler', 'No over has finished yet.'],
     ['last_wicket', 'No wickets yet.'], ['wickets_fallen', 'No wickets have fallen yet.'],
+    ['match_status', 'No winner yet. Tigers are 13/0 in the first innings.'],
   ]) expect(await answerQuestion('demo', question)).toEqual({ answer, grounded: true });
 });
 
@@ -252,7 +268,9 @@ it.each([
     'aakhri over kisne dala', 'last over ka bowler kaun hai']],
   ['leaderboard_leader', ['leaderboard mein kaun aage hai', 'leaderboard batao', 'leaderboard me kaun top par hai']],
   ['who_is_batting', ['kaun batting kar raha hai', 'abhi kaun batting kar raha hai', 'batting kaun kar raha hai', 'batsman kaun hai']],
-  ['current_bowler', ['abhi bowling kaun kar raha hai', 'bowler kaun hai', 'kaun bowling kar raha hai', 'gendbaaz kaun hai',
+  ['match_status', ['who won', 'who is winning', 'who has won the match', 'match result', 'who is winning right now', 'kaun jeet raha hai',
+    'kaun jeeta', 'abhi kaun jeet raha hai', 'evaru gelustunnaru', 'evaru gelichaaru']],
+  ['current_bowler', ['bowling evaru chestunnaru', 'ippudu bowling evaru', 'abhi bowling kaun kar raha hai', 'bowler kaun hai', 'kaun bowling kar raha hai', 'gendbaaz kaun hai',
     'who is the bowler right now', 'who is bowling this over', 'may I know who is bowling']],
   ['last_wicket', ['aakhri wicket kiska gira', 'last wicket kisne liya', 'who was the last wicket taker', 'who got out last',
     'last wicket', 'who was the last batter out']],
@@ -263,7 +281,8 @@ it.each([
 });
 
 it.each([
-  'kaun jeetega', 'kaun jeet raha hai', 'who will win', 'who is winning the match', 'Arin Vale kitne run bana chuka hai',
+  'kaun jeetega', 'who will win', 'who is going to win', 'kaun jeetne wala hai', 'what are the chances of winning',
+  'evaru gelustaru', 'will Tigers win', 'Arin Vale kitne run bana chuka hai',
   'kaun sa batsman sabse accha hai', 'agle over mein kitne run honge', 'second over mein kitne run bane',
   'sabse zyada chhakke kisne mare', 'economy rate kya hai', 'sabse zyada four kisne mare', 'last 3 overs ka score',
   'Who bowled the first over?', 'who will bowl next', 'is Zev bowling', 'is it going to rain',
@@ -280,6 +299,6 @@ it('offers every type to the model and allows Hinglish and speech mistakes', asy
   const prompt = llm.mock.calls[0][1];
   for (const type of ['top_scorer', 'top_wicket_taker', 'current_score', 'run_rate', 'overs_bowled', 'required_run_rate',
     'last_over_runs', 'last_over_bowler', 'leaderboard_leader', 'who_is_batting', 'current_bowler', 'last_wicket',
-    'wickets_fallen', 'NONE']) expect(prompt).toContain(type + ':');
+    'wickets_fallen', 'match_status', 'NONE']) expect(prompt).toContain(type + ':');
   expect(prompt).toMatch(/English, Hinglish .*or Hindi.*speech-to-text/);
 });
