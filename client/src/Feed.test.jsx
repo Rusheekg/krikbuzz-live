@@ -55,6 +55,31 @@ describe('Feed', () => {
   });
 });
 
+describe('AI label', () => {
+  const view = feed => <Feed feed={feed} status="live" />;
+  const item = (container, seq) => within(container.querySelector(`[data-seq="${seq}"]`));
+  const say = (feed, seq, source) => feedReducer(feed, { type: 'commentary', message: { type: 'commentary', seq, text: `Line ${seq}`, source } });
+
+  it('marks llm lines only, including commentary that arrives after its ball is on screen', () => {
+    let feed = feedReducer(emptyFeed, { type: 'rows', rows: [ball(1), ball(2)] });
+    const { container, rerender } = render(view(feed));
+    expect(screen.queryByText('AI')).toBeNull();
+    feed = say(say(feed, 1, 'llm'), 2, 'template');
+    rerender(view(feed));
+    expect(item(container, 1).getByText('AI')).toHaveAttribute('aria-hidden', 'true');
+    expect(item(container, 1).getByText(/AI-generated commentary/)).toHaveClass('sr-only');
+    expect(item(container, 2).queryByText(/^AI/)).toBeNull();
+  });
+
+  it('marks llm lines from REST rows and ones that arrive before their ball', () => {
+    let feed = say(emptyFeed, 2, 'llm');
+    feed = feedReducer(feed, { type: 'rows', rows: [ball(1, { commentary: 'Line 1', commentary_source: 'llm' }), ball(2)] });
+    const { container } = render(view(feed));
+    expect(item(container, 1).getByText('AI')).toBeInTheDocument();
+    expect(item(container, 2).getByText('AI')).toBeInTheDocument();
+  });
+});
+
 describe('ScoreBar', () => {
   const model = {
     ended: false, batting: { name: 'Lions', tone: 'amber' },

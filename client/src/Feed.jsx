@@ -66,7 +66,17 @@ export default function Feed({ feed, status, match }) {
                                 <span className="ball-who">{b.bowler} to {b.batter}</span>
                                 <span className="ball-result">{out.text}</span>
                               </p>
-                              {b.commentary && <p className="ball-commentary">{b.commentary.text}</p>}
+                              {b.commentary && (
+                                <p className="ball-commentary">
+                                  {b.commentary.source === 'llm' && (
+                                    <>
+                                      <span className="ai-label" aria-hidden="true">AI</span>
+                                      <span className="sr-only">AI-generated commentary: </span>
+                                    </>
+                                  )}
+                                  {b.commentary.text}
+                                </p>
+                              )}
                             </div>
                           </li>
                         );
