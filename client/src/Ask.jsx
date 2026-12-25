@@ -27,11 +27,8 @@ export default function Ask({ matchId, active = true }) {
   const shown = useRef(active);
   useEffect(() => { shown.current = active; });
   useEffect(() => () => { latest.current++; }, []);
-  const voice = useVoice(heard => {
-    const q = heard.slice(0, 200); // same limit as the input
-    setQuestion(q);
-    ask(q, true);
-  });
+  const clip = words => words.slice(0, 200); // same limit as the input
+  const voice = useVoice(words => setQuestion(clip(words)), words => ask(clip(words), true));
   useEffect(() => { if (!active) voice.stop(); }, [active]); // the stop button is hidden with the tab
 
   async function ask(text, spoken = false) {
@@ -52,6 +49,13 @@ export default function Ask({ matchId, active = true }) {
     }
   }
 
+  function askByVoice() {
+    latest.current++;
+    setQuestion('');
+    setState({ status: 'idle', asked: '', result: null, error: '' });
+    voice.listen();
+  }
+
   const { status, result } = state;
   return (
     <section className="card-section ask" aria-labelledby="ask-heading">
@@ -67,7 +71,7 @@ export default function Ask({ matchId, active = true }) {
           {voice.supported && (
             <button type="button" className="btn btn-mic" disabled={status === 'loading'}
               aria-label={voice.listening ? 'Stop listening' : 'Ask by voice'}
-              onClick={voice.listening ? voice.stop : voice.listen}>
+              onClick={voice.listening ? voice.finish : askByVoice}>
               <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
                 {voice.listening ? <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" /> : (
                   <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"

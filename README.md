@@ -69,14 +69,15 @@ Each active minute, `Commentary counts` reports `model/success` for fresh, groun
 
 ### Voice Ask
 
-On the Ask tab, press the mic and ask out loud. The words fill the question box and are sent like a typed question. The answer to a voice question is read aloud, and **Stop reading** ends it. No server, contract or package changes.
+On the Ask tab, press the mic and ask out loud. A new voice question clears the old one. Words appear in the box as you speak and are sent like a typed question. Listening stops after 8 seconds; with nothing heard it says so. Except on iOS, the answer to a voice question is read aloud, and **Stop reading** ends it. No server, contract or package changes.
 
 Browser limits:
 
 - Recognition needs `SpeechRecognition` or `webkitSpeechRecognition`: Chrome, Edge and Safari have it, Firefox does not, and the button is hidden there.
 - It needs HTTPS (or `localhost`) and microphone permission.
 - Chrome sends the audio to Google for recognition, so it needs a network connection. This app never receives the audio. Some Chromium browsers show the button but fail with an error.
-- Safari needs Siri or Dictation enabled, and iOS may stay silent when reading an answer that arrives after a delay. Not tested on a device.
+- Safari needs Siri or Dictation enabled.
+- On iPhone and iPad answers are never read aloud. On a real iPhone only the first voice question worked while they were; this fix has not yet been retested on a device. The keyboard mic (dictation) is the fallback.
 - Recognition can mishear names. The heard text is shown in the box so it can be corrected and resent.
 - Screen reader users may hear the answer twice: once announced, once read aloud.
 
@@ -94,7 +95,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Run on 25 Dec 2026 with voice Ask (LLM provider mocked or off, speech API mocked): **179 server tests (9 files) and 66 client tests (9 files) passed, and the client build passed.**
+Run on 25 Dec 2026 with the iOS voice fix (LLM provider mocked or off, speech API mocked): **179 server tests (9 files) and 72 client tests (9 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -141,7 +142,7 @@ Checked against the code. "Done" means the code implements it and there is a tes
 | M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. A real screen-reader pass is not recorded (TODO). |
 | G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
 | G2 | Innings summary | Not done | No such endpoint or screen. `GET /state` has per-innings scores for the match header, but that is not an innings summary. |
-| Bonus | Voice "Ask the match" | Done in code | Mic button on the Ask tab, `en-IN`, answer read aloud with a stop button. Tested with a mocked speech API only, not yet with a real microphone. See [Voice Ask](#voice-ask). |
+| Bonus | Voice "Ask the match" | Done in code | Mic button on the Ask tab, `en-IN`, answer read aloud (not on iOS) with a stop button. Tested with a mocked speech API. A first iPhone test found repeat questions failing; the fix is not yet retested on a device. See [Voice Ask](#voice-ask). |
 
 ### Verified checks
 

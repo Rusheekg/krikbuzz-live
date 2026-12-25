@@ -259,9 +259,9 @@ The intent matcher always runs first. Only when it finds nothing, and the questi
 
 ### 5.3 Voice Ask (bonus)
 
-Client only, with no API change. A mic button next to the Ask box uses the browser `SpeechRecognition` / `webkitSpeechRecognition` API (`en-IN`). The transcript fills the question box (up to 200 characters) and is submitted through the existing Ask flow.
+Client only, with no API change. A mic button next to the Ask box uses the browser `SpeechRecognition` / `webkitSpeechRecognition` API (`en-IN`). Interim words fill the question box (up to 200 characters) as they are spoken, and the transcript is submitted through the existing Ask flow. A new voice question clears the old question and answer and uses a new recognition object. Listening stops after 8 seconds. Words without a final result are submitted once. A session with no words never ends silently.
 
-- Only answers to voice questions are read aloud with `speechSynthesis`, with a button to stop. Leaving the Ask tab or asking again also stops it.
+- On iOS nothing is read aloud. Elsewhere only answers to voice questions are read aloud with `speechSynthesis`, with a button to stop. Leaving the Ask tab or asking again also stops it.
 - Show and announce listening, permission denied, nothing heard and other errors.
 - The button is hidden when the browser has no speech recognition. Typing is unchanged.
 - The server must send no header or policy that blocks the microphone.

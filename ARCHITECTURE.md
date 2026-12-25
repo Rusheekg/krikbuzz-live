@@ -90,7 +90,7 @@ Test coverage in `tests/ws.test.js`: reconnect after missed balls, commits on bo
 
 ## Voice Ask
 
-Voice is a client-only input and output around the same `POST /ask`. `client/src/useVoice.js` wraps the browser's speech recognition (`en-IN`, one utterance) and `speechSynthesis`. `Ask.jsx` puts the transcript in the question box and submits it, and reads the answer only for the newest voice question while the Ask tab is open. The server sees ordinary text and never audio, so the grounding rules below apply unchanged. Helmet sends no `Permissions-Policy`, so nothing blocks the microphone (checked by `tests/health.test.js`).
+Voice is a client-only input and output around the same `POST /ask`. `client/src/useVoice.js` wraps the browser's speech recognition (`en-IN`, one utterance, interim results) and `speechSynthesis`. Each tap makes a new recognition object after detaching and aborting the old one. A session ends on a final result, the browser's end or error, the stop button or an 8-second timer, and then either submits the last words once or shows why there are none. On iOS `speechSynthesis` is never called, because repeat recognition failed on a real iPhone when answers were read aloud; the suspected audio-session conflict is not confirmed. `Ask.jsx` puts the transcript in the question box and submits it, and reads the answer only for the newest voice question while the Ask tab is open. The server sees ordinary text and never audio, so the grounding rules below apply unchanged. Helmet sends no `Permissions-Policy`, so nothing blocks the microphone (checked by `tests/health.test.js`).
 
 ## How the AI is kept from inventing stats
 

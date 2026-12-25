@@ -182,7 +182,10 @@ describe('Voice ask', () => {
     start() {}
     abort() { this.aborted = true; }
   }
-  const say = transcript => act(async () => heard.onresult({ results: [[{ transcript }]] }));
+  const say = (transcript, isFinal = true) =>
+    act(async () => heard.onresult({ results: [Object.assign([{ transcript }], { isFinal })] }));
+  const NOTHING = 'Nothing was heard. Try again, or use the keyboard mic.';
+  const status = () => screen.getByTestId('voice-status');
   const mic = () => screen.getByRole('button', { name: 'Ask by voice' });
   const answer = { answer: 'Arin Vale has 31 runs.', grounded: true };
 
@@ -192,6 +195,11 @@ describe('Voice ask', () => {
     vi.stubGlobal('webkitSpeechRecognition', FakeRecognition);
     vi.stubGlobal('speechSynthesis', synth);
     vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('hides the mic when the browser has no speech recognition', () => {
@@ -211,6 +219,7 @@ describe('Voice ask', () => {
     expect(screen.getByLabelText(/your question/i)).toHaveValue('who is the top scorer');
     expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ question: 'who is the top scorer' });
     expect(synth.speak.mock.calls[0][0].text).toBe(answer.answer);
+    synth.cancel.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Stop reading' }));
     expect(synth.cancel).toHaveBeenCalledOnce();
     expect(screen.queryByRole('button', { name: 'Stop reading' })).toBeNull();
@@ -233,21 +242,78 @@ describe('Voice ask', () => {
   ])('explains a %s error', (error, message) => {
     render(<Ask matchId="demo" />);
     fireEvent.click(mic());
-    act(() => { heard.onerror({ error }); heard.onend(); });
+    act(() => heard.onerror({ error }));
+    expect(heard.onend).toBeNull();
     expect(screen.getByTestId('voice-status')).toHaveTextContent(message);
     expect(mic()).toBeEnabled();
   });
 
-  it('reports silence, and stays quiet when the user stops listening', () => {
+  it('takes two questions in a row, each with a new recognition and a cleared box', async () => {
+    const fetch = mockFetch({ 'POST /ask': ok(answer) });
     render(<Ask matchId="demo" />);
     fireEvent.click(mic());
-    act(() => heard.onend());
-    expect(screen.getByTestId('voice-status')).toHaveTextContent(/nothing was heard/i);
+    const first = heard;
+    await say('top scorer');
+    expect(first.aborted).toBe(true);
+    expect(first.onresult).toBeNull();
     fireEvent.click(mic());
-    fireEvent.click(screen.getByRole('button', { name: 'Stop listening' }));
+    expect(heard).not.toBe(first);
+    expect(screen.getByLabelText(/your question/i)).toHaveValue('');
+    expect(screen.queryByText(answer.answer)).toBeNull();
+    await say('score');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ question: 'score' });
+    expect(screen.getByText(answer.answer)).toBeInTheDocument();
+  });
+
+  it('shows words while speaking and submits them once if no final result comes', async () => {
+    const fetch = mockFetch({ 'POST /ask': ok(answer) });
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    expect(heard.interimResults).toBe(true);
+    await say('what is the', false);
+    expect(screen.getByLabelText(/your question/i)).toHaveValue('what is the');
+    await say('what is the score', false);
+    expect(fetch).not.toHaveBeenCalled();
+    const { onend } = heard;
+    await act(async () => onend());
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ question: 'what is the score' });
+  });
+
+  it.each([
+    ['ends with no result', rec => rec.onend()],
+    ['is aborted by the browser', rec => rec.onerror({ error: 'aborted' })],
+    ['is stopped by the user', () => fireEvent.click(screen.getByRole('button', { name: 'Stop listening' }))],
+  ])('says nothing was heard when listening %s', (_, finish) => {
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    act(() => { finish(heard); });
+    expect(status()).toHaveTextContent(NOTHING);
+    expect(mic()).toBeEnabled();
+  });
+
+  it('gives up after 8 seconds', () => {
+    vi.useFakeTimers();
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    act(() => vi.advanceTimersByTime(7999));
+    expect(status()).toHaveTextContent('Listening');
+    act(() => vi.advanceTimersByTime(1));
+    expect(status()).toHaveTextContent(NOTHING);
     expect(heard.aborted).toBe(true);
-    act(() => heard.onend());
-    expect(screen.getByTestId('voice-status')).toHaveTextContent('');
+  });
+
+  it('makes no speechSynthesis calls on iOS', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)');
+    mockFetch({ 'POST /ask': ok(answer) });
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    await say('score');
+    expect(screen.getByText(answer.answer)).toBeInTheDocument();
+    fireEvent.click(mic());
+    expect(synth.speak).not.toHaveBeenCalled();
+    expect(synth.cancel).not.toHaveBeenCalled();
   });
 
   it('does not read an answer that arrives after the tab is left', async () => {
