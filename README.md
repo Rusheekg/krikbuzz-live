@@ -52,7 +52,7 @@ With `LLM_PROVIDER=none` everything still works: commentary uses templates, Ask 
 
 The simulator schedules each ball from the previous tick's start. If a tick takes 2.8 seconds or longer, it waits a full interval before starting another. Ticks never overlap or catch up in bursts. The 20-second intermission is unchanged.
 
-After broadcast, four workers process commentary independently of the feed. A connected room gets one attempt with Gemma 26B per fresh ball. A failure, timeout, invalid line, quota limit or open breaker sends that ball directly to 31B. Neither model retries a 503. If both Gemmas miss, any fresh ball can try Flash-Lite once. Empty rooms, overflow beyond 200 waiting balls, stale jobs and unusable responses get templates. Results expire ten seconds after the ball.
+After broadcast, four workers process commentary independently of the feed. A connected room gets one attempt with Gemma 26B per fresh ball. A failure, timeout, invalid line, quota limit or open breaker sends that ball directly to 31B. Neither model retries a 503. If both Gemmas miss, any fresh ball can try Flash-Lite once. Empty rooms, overflow beyond 200 waiting balls, stale jobs and unusable responses get templates. Results expire ten seconds after the ball. The share of AI-written lines varies and can fall very low when free provider limits are used up or providers fail.
 
 | Setting | Example | Effect |
 |---|---:|---|
@@ -81,7 +81,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Run on 25 Dec 2026 against commit `83b8fdf`: **146 server tests (9 files) and 53 client tests (8 files) passed, and the client build passed.**
+Run on 25 Dec 2026 against commit `32a32d2`: **168 server tests (9 files) and 54 client tests (9 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -148,7 +148,7 @@ TODO — Verify uptime and test with a real screen reader.
 - **One match.** Only `demo` is seeded. A new match starts 20 s after one ends, and `seq` never resets.
 - **No G1, G2 or bonus features** (above).
 - **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, every fresh ball in a connected room can try Flash-Lite within its shared limits. Remaining balls get templates.
-- **Ask is narrow.** Only nine fixed question shapes are matched by regular expressions. Other wording is refused.
+- **Ask is narrow.** Only nine question types are supported, matched by regular expressions against a fixed set of wordings, including common singular and plural forms. Other wording is refused.
 - **Moderation falls back to the blocklist.** If the LLM is off, slow or failing, only listed words are blocked.
 - **No password reset or email verification.** Signup has no rate limit of its own (login and Ask have one).
 - **Auth token in `localStorage`** (key `krikbuzz.auth`), as the SPEC requires.
