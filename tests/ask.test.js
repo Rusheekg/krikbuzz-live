@@ -89,3 +89,28 @@ it('handles a fresh cycle without borrowing previous leaders, overs or target', 
     ['required_run_rate', 'There is no active chase.'],
   ]) expect(await answerQuestion('demo', question)).toEqual({ answer, grounded: true });
 });
+
+it.each([
+  ['top_scorer', ['Who has scored the most run?', 'who scored the most runs', 'Who has the most run?',
+    'who has got the most runs', 'who made the most runs', 'top run scorer', 'Who is the top runs scorer?',
+    'who is the leading run scorer', 'highest scorer']],
+  ['top_wicket_taker', ['Who has taken the most wicket?', 'who took the most wickets', 'who has most wicket',
+    'who has got the most wickets', 'top wickets taker', 'leading wicket taker']],
+  ['run_rate', ['current runs rate']],
+  ['overs_bowled', ['how many over bowled', 'how many over has been bowled', 'over bowled']],
+  ['required_run_rate', ['required runs rate']],
+  ['last_over_runs', ['how many run in the last over', 'run scored in last over', 'last over run']],
+  ['who_is_batting', ['who is the current batter', 'who is the current batsman', 'current batsmen']],
+])('matches common wordings of %s', (intent, questions) => {
+  for (const question of questions) expect(matchIntent(question), question).toBe(intent);
+});
+
+it.each([
+  "What's the weather?", 'Will it rain today?', 'Who will win?', 'Who will score the most run?',
+  'Who will take the most wickets?', 'Who is going to be the top scorer?', 'How many runs in the next over?',
+  'Who has the most run outs?', 'Who has scored the most sixes?', 'Who has the least runs?',
+  'Who scored the most runs in the last over?', 'Who has the most wickets in IPL history?',
+  'Who is the top scorer and will they make a century?', 'run', 'wicket',
+])('still refuses %s', question => {
+  expect(matchIntent(question)).toBeUndefined();
+});

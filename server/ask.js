@@ -4,15 +4,15 @@ import { leaderboard } from './predictions.js';
 import { oversString, requiredRate, runRate } from './score.js';
 
 const intents = {
-  top_scorer: /^(?:(?:who is |name )?(?:the )?(?:top|highest)(?: run)? scorer|who (?:has )?scored (?:the )?most runs|who has (?:the )?most runs)$/,
-  top_wicket_taker: /^(?:(?:who is |name )?(?:the )?(?:top|leading|highest) wicket taker|who (?:has )?(?:taken |took )?(?:the )?most wickets)$/,
+  top_scorer: /^(?:(?:who is |name )?(?:the )?(?:top|leading|highest)(?: runs?)? scorer|who (?:has )?(?:(?:scored|got|made) )?(?:the )?most runs?)$/,
+  top_wicket_taker: /^(?:(?:who is |name )?(?:the )?(?:top|leading|highest) wickets? taker|who (?:has )?(?:(?:taken|took|got) )?(?:the )?most wickets?)$/,
   current_score: /^(?:what is )?(?:the )?(?:current |live )?score$/,
-  run_rate: /^(?:what is )?(?:the )?(?:(?:current )?run rate|crr)$/,
-  overs_bowled: /^(?:overs bowled|how many overs(?: (?:have been |are )?(?:bowled|completed|played))?)$/,
-  required_run_rate: /^(?:what is )?(?:the )?(?:required (?:run )?rate|rrr)$/,
-  last_over_runs: /^(?:last over runs|(?:how many )?runs (?:were )?(?:scored )?(?:in |from |off )?(?:the )?(?:last|previous) over)$/,
+  run_rate: /^(?:what is )?(?:the )?(?:(?:current )?runs? rate|crr)$/,
+  overs_bowled: /^(?:overs? bowled|how many overs?(?: (?:have been |has been |are |is )?(?:bowled|completed|played))?)$/,
+  required_run_rate: /^(?:what is )?(?:the )?(?:required (?:runs? )?rate|rrr)$/,
+  last_over_runs: /^(?:last over runs?|(?:how many )?runs? (?:were |was )?(?:scored )?(?:in |from |off )?(?:the )?(?:last|previous) over)$/,
   leaderboard_leader: /^(?:leaderboard leader|who (?:leads|tops|is leading|is (?:on top of|at the top of|first on)) (?:the )?leaderboard|who is (?:the )?leaderboard leader)$/,
-  who_is_batting: /^(?:who is (?:currently )?(?:batting|at the crease)|who are (?:the )?(?:current )?(?:batters|batsmen)|current batters)$/,
+  who_is_batting: /^(?:who is (?:currently )?(?:batting|at the crease)|who (?:is|are) (?:the )?(?:current )?(?:batters?|batsm[ae]n)|current (?:batters?|batsm[ae]n))$/,
 };
 
 export function matchIntent(question) {
