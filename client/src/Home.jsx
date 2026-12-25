@@ -56,9 +56,9 @@ export default function Home() {
   return (
     <section className="page" aria-labelledby="matches-heading">
       <header className="page-head">
-        <p className="eyebrow">Match centre</p>
+        <p className="eyebrow">Cricket</p>
         <h1 id="matches-heading" className="page-title">Live matches</h1>
-        <p className="page-lede">Ball-by-ball scores, over predictions, fan chat and answers from the match data.</p>
+        <p className="page-lede">Ball-by-ball scores, over predictions, fan chat, and answers to your match questions.</p>
       </header>
       {state.status === 'loading' && (
         <div className="cards" role="status">
