@@ -81,7 +81,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Reported result for the current code: **138 server tests and 51 client tests passed, and the build passed.** I did not re-run them while writing these docs.
+Run on 25 Dec 2026 against commit `83b8fdf`: **146 server tests (9 files) and 53 client tests (8 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -99,7 +99,9 @@ BASE_URL=https://<host> SEED_ADMIN_EMAIL=<admin email> SEED_ADMIN_PASSWORD=<admi
 
 It exits with code 1 if anything failed, there were not exactly 20 timings, the max is above 1000 ms, any seq is missing, duplicated or out of order, or the replay took more than 1000 ms. It moves the demo forward by at least 20 deliveries, so only point it at a service you are happy to advance.
 
-**Results against the live URL, 50 clients, 23 Dec (ms):**
+**Latest run against the live URL, 50 clients, 25 Dec, after commit `83b8fdf`:** delivery p50 **88.9 ms**, p95 **108.3 ms**, max **132.7 ms**. No missing, duplicate or out-of-order balls. The 5 reconnected clients replayed in **201.4 ms**.
+
+**Earlier runs, 50 clients, 23 Dec (ms):**
 
 | Run | p50 | p95 | max | Missing, duplicate or out-of-order seqs |
 |---|---|---|---|---|
@@ -118,14 +120,15 @@ Checked against the code. "Done" means the code implements it and there is a tes
 |---|---|---|---|
 | M1 | Auth and roles | Done | Signup (always `fan`), login, JWT with 12 h default expiry, bcrypt cost 10, `requireRole('admin')` on simulate. Login limited to 10/min per IP. Tests cover 401, 403, 400, 409 and the login limit. |
 | M2 | Live feed, seq, scoreboard, restart-safe | Done | `server/sim.js` and `server/score.js`. One transaction per ball. Each ball is drawn from a hash of `cycle:next_seq`, so a restart resumes exactly. |
-| M3 | Fan-out within 1 s, replay in order, no duplicates | Done, with a caveat | `server/hub.js`: subscribe, buffer, replay, dedupe, 15 s heartbeat. Tests cover reconnect, overlap, ordering and truncation. Live load test: run 2 met 1 s, run 1 had one delivery at 1118.3 ms (see above). |
+| M3 | Fan-out within 1 s, replay in order, no duplicates | Done | `server/hub.js`: subscribe, buffer, replay, dedupe, 15 s heartbeat. Tests cover reconnect, overlap, ordering and truncation. Live load test on 25 Dec: max 132.7 ms. One earlier run on 23 Dec had a delivery at 1118.3 ms (see above). |
 | M4 | Predictions, lock, idempotent scoring, leaderboard | Done | Lock check in a transaction plus a unique key. Scored inside the ball's own transaction. `over_scored` and `leaderboard` are broadcast after commit. |
 | M5 | Chat, 5 per 10 s, moderation 422 | Done | Rate limit keyed on user and match. Blocklist (English and Hindi, including Devanagari) first, then optional LLM classification. |
-| M6 | Commentary off the live path with fallback, grounded Ask with refusal | Done | See the AI notes below. Nine Ask intents. Anything else is refused without calling a provider. |
+| M6a | AI commentary | **PARTIAL** | Every ball gets a line, written off the live path. It is AI-written (labelled "AI" in the feed) when the free providers respond with a line that passes the checks, otherwise a template. Measured live: AI lines on 49 of 156 balls on 24 Dec and 90 of 127 on 25 Dec. |
+| M6 | Grounded Ask with refusal | Done | Nine Ask intents. Anything else is refused without calling a provider. |
 | M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. A real screen-reader pass is not recorded (TODO). |
 | G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
 | G2 | Innings summary | Not done | No such endpoint or screen. `GET /state` has per-innings scores for the match header, but that is not an innings summary. |
-| Bonus | Any working bonus | Not claimed | No bonus is claimed. SPEC.md does not list one. |
+| Bonus | Any working bonus | Not done | No bonus feature is built. |
 
 ### Verified checks
 
@@ -143,7 +146,7 @@ TODO — Verify uptime and test with a real screen reader.
 
 - **One process only.** The hub rooms, the simulator loop, the commentary queue, the HTTP rate-limit counters, the per-minute AI request window and the AI circuit breakers are all in memory. Run one replica. A restart resets the counters and breakers. The daily AI budget is in the database (`ai_usage`) and survives restarts.
 - **One match.** Only `demo` is seeded. A new match starts 20 s after one ends, and `seq` never resets.
-- **No G1 or G2** (above).
+- **No G1, G2 or bonus features** (above).
 - **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, every fresh ball in a connected room can try Flash-Lite within its shared limits. Remaining balls get templates.
 - **Ask is narrow.** Only nine fixed question shapes are matched by regular expressions. Other wording is refused.
 - **Moderation falls back to the blocklist.** If the LLM is off, slow or failing, only listed words are blocked.
@@ -160,9 +163,9 @@ TODO — Verify uptime and test with a real screen reader.
 | Tool | Used for |
 |---|---|
 | Claude chat | Planning, prompts, deployment guidance and live checks. |
-| Codex | Backend, tests, load testing and security checks. |
-| Claude Code | Frontend, UX, accessibility and docs. |
-| Muse | Reviewed phases, checked live behaviour and gave feedback. |
+| Codex | Backend, commentary routing, backup model, rate limits, tests, load testing and security checks. |
+| Claude Code | Frontend, "AI" commentary label, tests, UX, accessibility and docs. |
+| Muse | Review: checked phases and live behaviour and gave feedback. |
 
 **Models the running app calls (Google Gemini API, only when `LLM_PROVIDER` is `google` or `gemini`):**
 
