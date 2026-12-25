@@ -19,7 +19,7 @@ flowchart TB
     Comm["commentary.js: 4 workers, 200 waiting"]
     Ground["grounding.js: name, number, vocabulary checks"]
     AI["ai.js: Gemini API, quotas, breakers"]
-    Ask["ask.js: intent regex, SQL, facts"]
+    Ask["ask.js: intent regex or LLM type, SQL, facts"]
     Mod["moderation.js: blocklist, then LLM"]
   end
 
@@ -35,6 +35,7 @@ flowchart TB
   Sim --> Score
   Comm --> Ground --> AI
   Ask --> Ground
+  Ask -->|"classify if no regex match"| AI
   Ask --> DB
   API --> Ask
   API --> Mod --> AI
@@ -91,7 +92,7 @@ Test coverage in `tests/ws.test.js`: reconnect after missed balls, commits on bo
 
 The model never decides a fact. Code does, and the model may only reword it.
 
-1. **Code writes the fact.** Commentary: `delivery()` in `server/commentary.js` builds a sentence from the stored ball row, for example "Arin Vale picks up 2 runs from Rune Frost." Ask: `compute()` in `server/ask.js` runs SQL and builds the sentence from the result. The model is sent only that sentence.
+1. **Code writes the fact.** Commentary: `delivery()` in `server/commentary.js` builds a sentence from the stored ball row, for example "Arin Vale picks up 2 runs from Rune Frost." Ask: `compute()` in `server/ask.js` runs SQL and builds the sentence from the result. For phrasing, the model is sent only that sentence.
 2. **The model's reply is checked** by `grounded()` in `server/grounding.js`. It rejects the reply unless:
    - it only has letters, digits, spaces and `, . ! /`;
    - every name from the fact appears whole, exactly once, in the same order (a swap that credits the bowler with the shot fails);
@@ -99,8 +100,8 @@ The model never decides a fact. Code does, and the model may only reword it.
    - every word is in the fact, a short list of connecting words, or the vocabulary list for that kind of ball or intent.
 3. **Commentary has one more check.** `hasOutcome()` requires wicket words on a wicket, the extra type on a wide or no-ball, and dot-ball wording on a ball with no runs.
 4. **Anything that fails is replaced.** Commentary falls back to a template line. Ask returns its own SQL sentence. Both are built from the same facts, so the fallback is also correct.
-5. **Ask refuses off-topic questions.** `matchIntent()` accepts only nine intents by regular expression. Anything else returns "I can't answer that from the match data." with `grounded:false` and never reaches the provider.
-6. **Ask has a time limit.** Phrasing gets 1500 ms (`withinDeadline()`). After that the SQL sentence is returned and the late reply is discarded.
+5. **Ask refuses off-topic questions.** `matchIntent()` accepts nine intents by regular expression. Only if it finds none, `classify()` sends the question (up to 200 characters) to Flash-Lite, which must reply with exactly one of those nine names or `NONE`. The name only picks which SQL runs; the reply is never shown. `NONE`, any other text, an error, a timeout or a spent limit returns "I can't answer that from the match data." with `grounded:false`. A model misled by the question could at worst pick the wrong one of the nine, giving a true but irrelevant answer.
+6. **Ask has a time limit.** Classification and phrasing each get 1500 ms (`withinDeadline()`). Late classification refuses; late phrasing returns the SQL sentence. A classified question can use two Flash-Lite calls.
 7. **Moderation can only add blocks.** `isAbusive()` checks the blocklist first. The LLM is asked only if the blocklist did not match, and only the label `ABUSE` counts. A failed or invalid LLM reply leaves the blocklist result.
 
 What this does not prove: it checks names, numbers, order and vocabulary, not meaning in general. Facts that carry no vocabulary list (for example "No wickets yet.") skip the model entirely.
@@ -147,7 +148,7 @@ On 23 Dec, Gemma often returned 503 or timed out, so templates and Flash-Lite co
 | Ball outcome from a hash of `cycle:next_seq` | A restart resumes exactly. | The demo is deterministic, not random. |
 | Scoring inside the ball's transaction | Idempotent. Predictions and the ball move together. | The ball transaction does a little more work at over end. |
 | Template fallback for all AI | Works with the provider off. | Many lines are templates when the provider fails. |
-| Fixed Ask intents | Every answer is traceable to SQL. | Narrow. Unusual wording is refused. |
+| Fixed Ask intents | Every answer is traceable to SQL. | Narrow. Free wording needs the provider, else it is refused. |
 | Strict vocabulary check | Blocks invented words and numbers. | Rejects some valid model lines, so more fallbacks. |
 | Client refetches `/state` after each ball | Simple and always correct. | One REST call per fan per ball (see the next section). |
 | `node --check` as CI lint | No extra dependency. | Syntax only. |

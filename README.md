@@ -46,7 +46,7 @@ Copy it to `.env`. `.env` is git-ignored and must never be committed. The server
 | `CORS_ORIGIN` | Exact origins, comma separated. In production they must be HTTPS and no wildcards are allowed. |
 | `TRUST_PROXY_HOPS` | `0` locally. `1` only behind Railway's edge. Any other value is rejected. |
 
-With `LLM_PROVIDER=none` everything still works: commentary uses templates, Ask answers come from SQL and chat moderation uses the blocklist only.
+With `LLM_PROVIDER=none` everything still works: commentary uses templates, Ask answers come from SQL (unusual wording is refused) and chat moderation uses the blocklist only.
 
 ### Live commentary (M6a)
 
@@ -61,7 +61,7 @@ After broadcast, four workers process commentary independently of the feed. A co
 | `LLM_SECONDARY_RPM` | 12 | Shared rolling 60-second limit, capped at 12. Ordinary commentary can use at most 8 |
 | `LLM_SECONDARY_DAILY_BUDGET` | 450 | Flash-Lite UTC daily budget, capped at 450 |
 | `LLM_SECONDARY_RESERVED` | 100 | Final Flash-Lite calls reserved for Ask and moderation |
-| `LLM_TIMEOUT_MS` | 4000 | Per request for commentary and Ask. Defaults to 2000. Ask returns its SQL answer after 1500 ms and moderation has a separate 2000 ms limit |
+| `LLM_TIMEOUT_MS` | 4000 | Per request for commentary and Ask. Defaults to 2000. Ask refuses if classification takes over 1500 ms, returns its SQL answer if phrasing does, and moderation has a separate 2000 ms limit |
 
 Every outgoing attempt counts, including failures and timeouts. Limits never cause a wait. Wickets, fours, sixes, Ask and moderation share the 12-attempt limit without using the eight ordinary slots. Of 450 daily calls, 100 are reserved for Ask and moderation. Ordinary commentary stops at 262 total calls, leaving the last 88 commentary calls for wickets, fours and sixes. Five consecutive failures open that model's breaker for 30 seconds before a single trial. A 429 pauses that model for `Retry-After` or 60 seconds by default.
 
@@ -81,7 +81,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Run on 25 Dec 2026 against commit `32a32d2`: **168 server tests (9 files) and 54 client tests (9 files) passed, and the client build passed.**
+Run on 25 Dec 2026 with the LLM Ask classification change (provider mocked or off): **178 server tests (9 files) and 54 client tests (9 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -124,7 +124,7 @@ Checked against the code. "Done" means the code implements it and there is a tes
 | M4 | Predictions, lock, idempotent scoring, leaderboard | Done | Lock check in a transaction plus a unique key. Scored inside the ball's own transaction. `over_scored` and `leaderboard` are broadcast after commit. |
 | M5 | Chat, 5 per 10 s, moderation 422 | Done | Rate limit keyed on user and match. Blocklist (English and Hindi, including Devanagari) first, then optional LLM classification. |
 | M6a | AI commentary | **PARTIAL** | Every ball gets a line, written off the live path. It is AI-written (labelled "AI" in the feed) when the free providers respond with a line that passes the checks, otherwise a template. Measured live: AI lines on 49 of 156 balls on 24 Dec and 90 of 127 on 25 Dec. |
-| M6 | Grounded Ask with refusal | Done | Nine Ask intents. Anything else is refused without calling a provider. |
+| M6 | Grounded Ask with refusal | Done | Nine Ask intents. Regular expressions match first; otherwise the LLM may only name one of the nine or `NONE`. Anything else is refused. |
 | M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. A real screen-reader pass is not recorded (TODO). |
 | G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
 | G2 | Innings summary | Not done | No such endpoint or screen. `GET /state` has per-innings scores for the match header, but that is not an innings summary. |
@@ -148,7 +148,7 @@ TODO — Verify uptime and test with a real screen reader.
 - **One match.** Only `demo` is seeded. A new match starts 20 s after one ends, and `seq` never resets.
 - **No G1, G2 or bonus features** (above).
 - **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, every fresh ball in a connected room can try Flash-Lite within its shared limits. Remaining balls get templates.
-- **Ask is narrow.** Only nine question types are supported, matched by regular expressions against a fixed set of wordings, including common singular and plural forms. Other wording is refused.
+- **Ask is narrow.** Only nine question types are supported. Common wordings are matched by regular expressions. Other wording is classified by Flash-Lite, so it is refused when the provider is off, failing, slow or out of quota. Classification can be wrong, and a classified question can use two calls from the shared quota.
 - **Moderation falls back to the blocklist.** If the LLM is off, slow or failing, only listed words are blocked.
 - **No password reset or email verification.** Signup has no rate limit of its own (login and Ask have one).
 - **Auth token in `localStorage`** (key `krikbuzz.auth`), as the SPEC requires.
@@ -171,6 +171,6 @@ TODO — Verify uptime and test with a real screen reader.
 
 - `gemma-4-26b-a4b-it`: primary model for commentary.
 - `gemma-4-31b-it`: backup for every ball when 26B cannot provide a grounded line.
-- `gemini-3.5-flash-lite`: Ask phrasing, chat moderation and commentary fallback for all deliveries.
+- `gemini-3.5-flash-lite`: Ask classification and phrasing, chat moderation and commentary fallback for all deliveries.
 
 Commentary and Ask may only rephrase facts the code computed. Names, numbers and wording are checked before anything is shown, and a template or SQL answer is used otherwise. See [ARCHITECTURE.md](ARCHITECTURE.md).

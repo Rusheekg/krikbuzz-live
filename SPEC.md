@@ -17,7 +17,7 @@ A real-time cricket match centre with AI.
 - WebSocket hub that fans every ball out to every connected fan within 1 second, with replay on reconnect.
 - Ball simulator that runs an always-live demo match (id `demo`), targeting one ball every 2.8 seconds, in two-innings T20 cycles that never stop.
 - Persistent storage: users, players, matches, balls, predictions, chat.
-- LLM for commentary, phrasing SQL-backed Ask answers and classifying chat after the blocklist. All three work without a provider.
+- LLM for commentary, classifying free-worded Ask questions, phrasing SQL-backed Ask answers and classifying chat after the blocklist. All three work without a provider.
 
 ---
 
@@ -79,7 +79,7 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 │  hub.js: per-match rooms, subscribe-buffer-replay-dedupe,        │
 │          heartbeat ping 15s, dead-socket cleanup                 │
 │                                                                  │
-│  Ask: intent matcher ──► SQL queries ──► computed facts          │
+│  Ask: matcher (LLM type if no match) ──► SQL ──► computed facts   │
 │        ──► LLM phrasing (optional) ──► number/name check         │
 │        ──► template answer or refusal                            │
 └──────────────────────────────────────────────────────────────────┘
@@ -97,7 +97,7 @@ Language decision: **JavaScript (ESM)**. Request and response shapes are defined
 5. **Over completes.** In the transaction that stores the sixth legal ball or the delivery ending the innings, mark only the over's `locked` predictions `scored`. Set `actual_runs`, `points` and `scored_at`. At innings end also settle predictions for overs that never started. After commit broadcast `over_scored` for the played over and `leaderboard`.
 6. **Prediction request.** One transaction: lock the match row, check the target over has not started and the cycle matches, insert with status `open`. The unique key `(match_id, cycle, user_id, innings, over_no)` is the final guard against double predictions.
 7. **Chat.** Auth (fan or admin), then rate limit (5 messages per 10 s per user per match), then async moderation. Immediately reject whole-word English or common Hindi blocklist matches. Otherwise request LLM classification. If unavailable, invalid or failed, the blocklist result stands. Abuse returns 422 without storage or broadcast. Success inserts and broadcasts `chat`.
-8. **Ask.** Intent matcher maps the question to a supported intent. Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. If phrasing has not finished within 1500 ms, the template answer is returned. Unsupported questions get a refusal.
+8. **Ask.** Intent matcher maps the question to a supported intent; if it finds none, the LLM may name one (section 5.2). Code runs SQL and computes the answer. The LLM may only rephrase the computed facts. Every number and name in its text must exist in the computed facts, or the template answer is used. If phrasing has not finished within 1500 ms, the template answer is returned. Unsupported questions get a refusal.
 9. **Heartbeat.** Server pings every 15 s and terminates sockets with no pong by the next interval. Dead sockets are removed from the room on close.
 
 ### 3.3 Repo layout
@@ -227,9 +227,9 @@ M6a uses the Google Gemini API with `LLM_PROVIDER=google` or `gemini`. Use `none
 - Count successful fresh, grounded commentary lines by model. Count misses by model and reason, naming each skip cause separately, including unsuccessful attempts before fallback. Log the first of each miss pair per minute and summarize successes and misses after each active minute. Exclude prompts, responses, credentials and user data.
 - Start commentary requests only while a client is connected to the match and the ball is under 10 seconds old. Try 26B on every eligible ball, then 31B only if 26B fails, times out, is blocked or fails grounding. Never retry the same model, including on HTTP 503. Recheck freshness, room, breaker and limits before every attempt.
 - If neither Gemma supplies a usable line, try Flash-Lite once for any eligible ball, including ordinary deliveries. Use a template whenever Flash-Lite cannot provide a valid line. Discard stale results.
-- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Cap commentary requests at the remaining ten-second freshness window. On wickets, fours and sixes leave up to three seconds for Flash-Lite (at most half the remaining time and at most one request timeout). Ask also has a fixed 1500 ms phrasing deadline: past it the SQL template answer is returned and the late reply is discarded. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
+- Use `LLM_TIMEOUT_MS` per request (default 2000 ms) for commentary and Ask. Cap commentary requests at the remaining ten-second freshness window. On wickets, fours and sixes leave up to three seconds for Flash-Lite (at most half the remaining time and at most one request timeout). Ask also has a fixed 1500 ms phrasing deadline: past it the SQL template answer is returned and the late reply is discarded. Ask classification has its own 1500 ms deadline: past it the question is refused. Moderation always checks the blocklist first, then gives Flash-Lite 2000 ms and keeps the blocklist result on failure.
 - Each model has its own breaker. Five consecutive failed requests open it for 30 seconds. Allow one trial after that interval. Success resets the failure count and closes the breaker. A failed trial opens it again. HTTP 429 also pauses only that model for `Retry-After` (seconds or HTTP date), defaulting to 60 seconds.
-- Both models may only rephrase a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Ask falls back to its SQL-derived answer. Unsupported questions never go to the provider.
+- Both models may only rephrase a computed answer or ball fact. Reject invented names or numbers, missing facts and unrecognized vocabulary. Ask falls back to its SQL-derived answer. A question the matcher does not recognise goes to the provider only for classification (section 5.2).
 
 ### 5.2 Ask intents
 
@@ -248,6 +248,14 @@ Only these intents are supported. Use SQL for the requested match's current cycl
 | `who_is_batting` | Striker and non-striker while live |
 
 Break ties by name. The LLM receives only the computed fact for phrasing.
+
+The intent matcher always runs first. Only when it finds nothing, and the question is at most 200 characters, the LLM is asked to classify it as exactly one intent above or `NONE`:
+
+- The question is untrusted text. Instructions inside it are ignored.
+- The reply is accepted only if it is exactly one intent name. It selects the query and is never shown. The LLM supplies no facts or numbers.
+- Questions about the future, weather, other matches, a particular over or player, or anything the intents cannot fully answer must be `NONE`.
+- `NONE`, any other reply, a timeout (1500 ms), an error or a rate or budget limit gives the refusal.
+- It uses the Ask limits, Flash-Lite quota and reserve in section 5.1. Every attempt is counted.
 
 ---
 
