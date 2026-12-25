@@ -8,4 +8,10 @@ describe('GET /api/health', () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ status: 'ok' });
   });
+
+  it('sends no policy that would block the microphone', async () => {
+    const { headers } = await request(createApp()).get('/api/health');
+    expect(headers['permissions-policy']).toBeUndefined();
+    expect(headers['feature-policy']).toBeUndefined();
+  });
 });

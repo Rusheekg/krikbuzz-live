@@ -189,7 +189,7 @@ function LiveMatch({ match }) {
           <Leaderboard matchId={match.id} bus={bus} resyncs={resyncs} />
         </>)}
         {panel('chat', <Chat matchId={match.id} bus={bus} resyncs={resyncs} active={tab === 'chat'} />)}
-        {panel('ask', <Ask matchId={match.id} />)}
+        {panel('ask', <Ask matchId={match.id} active={tab === 'ask'} />)}
       </div>
     </>
   );

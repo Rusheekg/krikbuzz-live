@@ -1,6 +1,7 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { postAsk } from './api.js';
 import { askError } from './messages.js';
+import { useVoice } from './useVoice.js';
 
 // [question sent, short chip label]. Each label is part of its question, so the
 // accessible name (the full question) contains the visible text.
@@ -14,12 +15,28 @@ export const EXAMPLES = [
   ['Who is leading the leaderboard?', 'Leaderboard'],
 ];
 
-export default function Ask({ matchId }) {
+const UNSUPPORTED = "The match data cannot answer that. I only answer from this match's scores, balls and leaderboard.";
+
+export default function Ask({ matchId, active = true }) {
   const id = useId();
   const [question, setQuestion] = useState('');
   const [state, setState] = useState({ status: 'idle', asked: '', result: null, error: '' });
 
-  async function ask(text) {
+  // Only the newest question of a visible panel is ever read aloud.
+  const latest = useRef(0);
+  const shown = useRef(active);
+  useEffect(() => { shown.current = active; });
+  useEffect(() => () => { latest.current++; }, []);
+  const voice = useVoice(heard => {
+    const q = heard.slice(0, 200); // same limit as the input
+    setQuestion(q);
+    ask(q, true);
+  });
+  useEffect(() => { if (!active) voice.stop(); }, [active]); // the stop button is hidden with the tab
+
+  async function ask(text, spoken = false) {
+    voice.stop();
+    const run = ++latest.current;
     const q = text.trim();
     if (!q) {
       setState({ status: 'error', asked: '', result: null, error: 'Type a question first.' });
@@ -29,6 +46,7 @@ export default function Ask({ matchId }) {
     try {
       const result = await postAsk(matchId, q);
       setState({ status: 'done', asked: q, result, error: '' });
+      if (spoken && shown.current && run === latest.current) voice.speak(result.grounded ? result.answer : UNSUPPORTED);
     } catch (error) {
       setState({ status: 'error', asked: q, result: null, error: askError(error) });
     }
@@ -46,9 +64,26 @@ export default function Ask({ matchId }) {
         <div className="inline-form">
           <input id={`${id}-q`} value={question} onChange={e => setQuestion(e.target.value)} autoComplete="off"
             maxLength={200} placeholder="Who is the top scorer?" enterKeyHint="search" />
+          {voice.supported && (
+            <button type="button" className="btn btn-mic" disabled={status === 'loading'}
+              aria-label={voice.listening ? 'Stop listening' : 'Ask by voice'}
+              onClick={voice.listening ? voice.stop : voice.listen}>
+              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+                {voice.listening ? <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" /> : (
+                  <path d="M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"
+                    fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                )}
+              </svg>
+            </button>
+          )}
           <button type="submit" className="btn btn-primary" disabled={status === 'loading'}>Ask</button>
         </div>
       </form>
+      <div role="status" aria-live="polite" data-testid="voice-status">
+        {voice.listening && <p className="note-quiet">Listening… ask your question.</p>}
+        {voice.error && <p className="notice notice-error">{voice.error}</p>}
+      </div>
+      {voice.speaking && <button type="button" className="btn btn-small" onClick={voice.stop}>Stop reading</button>}
       <div className="answer" role="status" aria-live="polite">
         {status === 'loading' && (
           <div className="answer-card is-loading">
@@ -72,7 +107,7 @@ export default function Ask({ matchId }) {
         {status === 'done' && !result.grounded && (
           <div className="answer-card is-unsupported">
             <p className="asked">You asked: {state.asked}</p>
-            <p className="answer-text">The match data cannot answer that. I only answer from this match&apos;s scores, balls and leaderboard.</p>
+            <p className="answer-text">{UNSUPPORTED}</p>
             <p className="badge badge-warn">Not grounded: no answer given</p>
           </div>
         )}

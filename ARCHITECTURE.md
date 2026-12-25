@@ -7,7 +7,7 @@ Krikbuzz Live is one Node process (Express + `ws`) backed by one PostgreSQL data
 ```mermaid
 flowchart TB
   subgraph Browser["Browser (React + Vite, mobile-first)"]
-    UI["Match screen: feed, predictions, leaderboard, chat, Ask"]
+    UI["Match screen: feed, predictions, leaderboard, chat, Ask (typed or voice)"]
     Stream["useMatchStream: tracks last seq, reconnects with since=seq"]
   end
 
@@ -87,6 +87,10 @@ The client remembers the highest `seq` it has seen and reconnects with `/ws?matc
 `deliver()` also puts live balls back in order. Separate database connections can report commits out of order, so a ball with a gap before it waits in `pending` until the earlier `seq` has gone out. Non-ball events (`commentary`, `over_scored`, `leaderboard`, `match_end`) are tied to a ball `seq` and sent after that ball. The client reducer (`client/src/feed.js`) is a second guard and keeps one row per `seq`. Replayed rows have no commentary, so the client reads the recent window over REST and merges it by `seq` (`resyncBalls()`).
 
 Test coverage in `tests/ws.test.js`: reconnect after missed balls, commits on both sides of the replay snapshot, a hole in history, truncation above 1000, ordering of delayed commits and heartbeat cleanup.
+
+## Voice Ask
+
+Voice is a client-only input and output around the same `POST /ask`. `client/src/useVoice.js` wraps the browser's speech recognition (`en-IN`, one utterance) and `speechSynthesis`. `Ask.jsx` puts the transcript in the question box and submits it, and reads the answer only for the newest voice question while the Ask tab is open. The server sees ordinary text and never audio, so the grounding rules below apply unchanged. Helmet sends no `Permissions-Policy`, so nothing blocks the microphone (checked by `tests/health.test.js`).
 
 ## How the AI is kept from inventing stats
 

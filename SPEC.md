@@ -257,6 +257,15 @@ The intent matcher always runs first. Only when it finds nothing, and the questi
 - `NONE`, any other reply, a timeout (1500 ms), an error or a rate or budget limit gives the refusal.
 - It uses the Ask limits, Flash-Lite quota and reserve in section 5.1. Every attempt is counted.
 
+### 5.3 Voice Ask (bonus)
+
+Client only, with no API change. A mic button next to the Ask box uses the browser `SpeechRecognition` / `webkitSpeechRecognition` API (`en-IN`). The transcript fills the question box (up to 200 characters) and is submitted through the existing Ask flow.
+
+- Only answers to voice questions are read aloud with `speechSynthesis`, with a button to stop. Leaving the Ask tab or asking again also stops it.
+- Show and announce listening, permission denied, nothing heard and other errors.
+- The button is hidden when the browser has no speech recognition. Typing is unchanged.
+- The server must send no header or policy that blocks the microphone.
+
 ---
 
 ## 6. API contract
@@ -333,7 +342,7 @@ Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the ma
 | M6 | Commentary off live path with fallback; grounded Ask with refusal | `ai.js`, `ask.js` | AI 18 |
 | M7 | Responsive UI, loading, empty, error states, keyboard and screen reader | `client/` | |
 | Eng | Contract tests, unit tests, CI, docs, commits, UX | `tests/`, README | Engineering 15 |
-| Bonus | Any working bonus | | +30 |
+| Bonus | Voice "Ask the match" (section 5.3) | `client/` | +30 |
 | Out of core | G1 Redis pub/sub and G2 innings summary | only after every mandatory gate is green | |
 
 ---

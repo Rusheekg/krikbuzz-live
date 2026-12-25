@@ -67,6 +67,19 @@ Every outgoing attempt counts, including failures and timeouts. Limits never cau
 
 Each active minute, `Commentary counts` reports `model/success` for fresh, grounded lines and `model/reason` for misses. The first miss per model and reason also logs immediately. Look for `empty_room`, `stale`, `queue_full` or `startup_recovery` for queue decisions, `breaker_open` or `probe_pending` for breakers, and `disabled`, `missing_key`, `missing_model`, `invalid_timeout`, `admission_error` or `routing_error` for configuration and processing problems.
 
+### Voice Ask
+
+On the Ask tab, press the mic and ask out loud. The words fill the question box and are sent like a typed question. The answer to a voice question is read aloud, and **Stop reading** ends it. No server, contract or package changes.
+
+Browser limits:
+
+- Recognition needs `SpeechRecognition` or `webkitSpeechRecognition`: Chrome, Edge and Safari have it, Firefox does not, and the button is hidden there.
+- It needs HTTPS (or `localhost`) and microphone permission.
+- Chrome sends the audio to Google for recognition, so it needs a network connection. This app never receives the audio. Some Chromium browsers show the button but fail with an error.
+- Safari needs Siri or Dictation enabled, and iOS may stay silent when reading an answer that arrives after a delay. Not tested on a device.
+- Recognition can mishear names. The heard text is shown in the box so it can be corrected and resent.
+- Screen reader users may hear the answer twice: once announced, once read aloud.
+
 ### Simulate endpoint
 
 `POST /api/matches/:id/simulate` (admin only) generates one delivery immediately through the same transaction the background simulator uses, broadcasts it and returns it. The background simulator keeps running. During the 20-second intermission it returns 409 `{"error":"intermission"}`.
@@ -81,7 +94,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Run on 25 Dec 2026 with the LLM Ask classification change (provider mocked or off): **178 server tests (9 files) and 54 client tests (9 files) passed, and the client build passed.**
+Run on 25 Dec 2026 with voice Ask (LLM provider mocked or off, speech API mocked): **179 server tests (9 files) and 66 client tests (9 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -128,7 +141,7 @@ Checked against the code. "Done" means the code implements it and there is a tes
 | M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. A real screen-reader pass is not recorded (TODO). |
 | G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
 | G2 | Innings summary | Not done | No such endpoint or screen. `GET /state` has per-innings scores for the match header, but that is not an innings summary. |
-| Bonus | Any working bonus | Not done | No bonus feature is built. |
+| Bonus | Voice "Ask the match" | Done in code | Mic button on the Ask tab, `en-IN`, answer read aloud with a stop button. Tested with a mocked speech API only, not yet with a real microphone. See [Voice Ask](#voice-ask). |
 
 ### Verified checks
 
@@ -146,7 +159,8 @@ TODO — Verify uptime and test with a real screen reader.
 
 - **One process only.** The hub rooms, the simulator loop, the commentary queue, the HTTP rate-limit counters, the per-minute AI request window and the AI circuit breakers are all in memory. Run one replica. A restart resets the counters and breakers. The daily AI budget is in the database (`ai_usage`) and survives restarts.
 - **One match.** Only `demo` is seeded. A new match starts 20 s after one ends, and `seq` never resets.
-- **No G1, G2 or bonus features** (above).
+- **No G1 or G2** (above).
+- **Voice Ask depends on the browser** (see [Voice Ask](#voice-ask)).
 - **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, every fresh ball in a connected room can try Flash-Lite within its shared limits. Remaining balls get templates.
 - **Ask is narrow.** Only nine question types are supported. Common wordings are matched by regular expressions. Other wording is classified by Flash-Lite, so it is refused when the provider is off, failing, slow or out of quota. Classification can be wrong, and a classified question can use two calls from the shared quota.
 - **Moderation falls back to the blocklist.** If the LLM is off, slow or failing, only listed words are blocked.

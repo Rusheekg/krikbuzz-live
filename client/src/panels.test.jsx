@@ -174,6 +174,95 @@ describe('Ask', () => {
   });
 });
 
+describe('Voice ask', () => {
+  let heard;
+  let synth;
+  class FakeRecognition {
+    constructor() { heard = this; }
+    start() {}
+    abort() { this.aborted = true; }
+  }
+  const say = transcript => act(async () => heard.onresult({ results: [[{ transcript }]] }));
+  const mic = () => screen.getByRole('button', { name: 'Ask by voice' });
+  const answer = { answer: 'Arin Vale has 31 runs.', grounded: true };
+
+  beforeEach(() => {
+    heard = null;
+    synth = { speak: vi.fn(), cancel: vi.fn() };
+    vi.stubGlobal('webkitSpeechRecognition', FakeRecognition);
+    vi.stubGlobal('speechSynthesis', synth);
+    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
+  });
+
+  it('hides the mic when the browser has no speech recognition', () => {
+    vi.stubGlobal('webkitSpeechRecognition', undefined);
+    render(<Ask matchId="demo" />);
+    expect(screen.queryByRole('button', { name: 'Ask by voice' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Ask' })).toBeEnabled();
+  });
+
+  it('fills and submits the question, reads the answer and can be stopped', async () => {
+    const fetch = mockFetch({ 'POST /ask': ok(answer) });
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    expect(heard.lang).toBe('en-IN');
+    expect(screen.getByTestId('voice-status')).toHaveTextContent('Listening');
+    await say('who is the top scorer');
+    expect(screen.getByLabelText(/your question/i)).toHaveValue('who is the top scorer');
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ question: 'who is the top scorer' });
+    expect(synth.speak.mock.calls[0][0].text).toBe(answer.answer);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop reading' }));
+    expect(synth.cancel).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('button', { name: 'Stop reading' })).toBeNull();
+  });
+
+  it('never reads typed questions aloud', async () => {
+    mockFetch({ 'POST /ask': ok(answer) });
+    render(<Ask matchId="demo" />);
+    fireEvent.change(screen.getByLabelText(/your question/i), { target: { value: 'score' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(await screen.findByText(answer.answer)).toBeInTheDocument();
+    expect(synth.speak).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['not-allowed', /permission was denied/i],
+    ['no-speech', /nothing was heard/i],
+    ['audio-capture', /no microphone/i],
+    ['network', /voice input did not work/i],
+  ])('explains a %s error', (error, message) => {
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    act(() => { heard.onerror({ error }); heard.onend(); });
+    expect(screen.getByTestId('voice-status')).toHaveTextContent(message);
+    expect(mic()).toBeEnabled();
+  });
+
+  it('reports silence, and stays quiet when the user stops listening', () => {
+    render(<Ask matchId="demo" />);
+    fireEvent.click(mic());
+    act(() => heard.onend());
+    expect(screen.getByTestId('voice-status')).toHaveTextContent(/nothing was heard/i);
+    fireEvent.click(mic());
+    fireEvent.click(screen.getByRole('button', { name: 'Stop listening' }));
+    expect(heard.aborted).toBe(true);
+    act(() => heard.onend());
+    expect(screen.getByTestId('voice-status')).toHaveTextContent('');
+  });
+
+  it('does not read an answer that arrives after the tab is left', async () => {
+    let reply;
+    mockFetch({ 'POST /ask': () => new Promise(resolve => { reply = resolve; }) });
+    const { rerender } = render(<Ask matchId="demo" active />);
+    fireEvent.click(mic());
+    await say('score');
+    rerender(<Ask matchId="demo" active={false} />);
+    await act(async () => reply(ok(answer)));
+    expect(screen.getByText(answer.answer)).toBeInTheDocument();
+    expect(synth.speak).not.toHaveBeenCalled();
+  });
+});
+
 describe('Leaderboard', () => {
   it('loads from REST then follows the WebSocket message and ignores older cycles', async () => {
     const bus = createBus();
