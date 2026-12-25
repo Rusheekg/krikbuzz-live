@@ -17,6 +17,19 @@ it.each([undefined, '1'])('ignores forged forwarding chains with hops %s', async
   await login(12, '203.0.113.2').expect(hops ? 400 : 429);
 });
 
+it('reads the client address from the configured header only', async () => {
+  vi.stubEnv('TRUST_PROXY_HOPS', '1');
+  vi.stubEnv('CLIENT_IP_HEADER', 'CF-Connecting-IP');
+  const app = createApp();
+  const login = (n, ip) => request(app).post('/api/auth/login')
+    .set('CF-Connecting-IP', ip).set('X-Real-IP', '198.51.100.' + n).send({});
+  for (let i = 1; i <= 10; i++) await login(i, '203.0.113.1').expect(400);
+  await login(11, '203.0.113.1').expect(429);
+  await login(12, '203.0.113.2').expect(400);
+  vi.stubEnv('CLIENT_IP_HEADER', 'x-forwarded-for');
+  expect(createApp).toThrow(/CLIENT_IP_HEADER/);
+});
+
 it('rejects unsafe or missing production configuration', () => {
   vi.stubEnv('NODE_ENV', 'production');
   for (const value of [undefined, '*', 'https://*.example.test']) {

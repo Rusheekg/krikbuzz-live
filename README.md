@@ -44,7 +44,9 @@ Copy it to `.env`. `.env` is git-ignored and must never be committed. The server
 | `SEED_ADMIN_PASSWORD`, `SEED_FAN_PASSWORD` | Set both before the first `npm run db:migrate`. |
 | `LLM_PROVIDER` | Leave as `none` to run without AI. Set `google` or `gemini` plus `LLM_API_KEY` to turn it on. The other `LLM_*` values are rate and budget limits. A model whose RPM or daily budget is missing or not positive is disabled. |
 | `CORS_ORIGIN` | Exact origins, comma separated. In production they must be HTTPS and no wildcards are allowed. |
-| `TRUST_PROXY_HOPS` | `0` locally. `1` only behind Railway's edge. Any other value is rejected. |
+| `TRUST_PROXY_HOPS` | `0` locally. `1` only behind Railway's or Render's edge. Any other value is rejected. |
+| `CLIENT_IP_HEADER` | Optional. `x-real-ip` (default, Railway) or `cf-connecting-ip` (Render). Read only when `TRUST_PROXY_HOPS=1`. |
+| `DATABASE_SSL`, `DATABASE_CA_CERT`, `DATABASE_POOL_MAX` | Optional, for Supabase. Unset keeps the default behaviour. See [docs/deploy-render.md](docs/deploy-render.md), the second deployment guide. |
 
 With `LLM_PROVIDER=none` everything still works: commentary uses templates, Ask answers come from SQL (unusual wording is refused) and chat moderation uses the blocklist only.
 

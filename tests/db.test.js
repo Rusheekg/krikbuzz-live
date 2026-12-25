@@ -1,8 +1,22 @@
 import { expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { migrate, pool } from '../server/db.js';
+import { migrate, pool, poolConfig } from '../server/db.js';
 import { seed } from '../server/seed/players.js';
 import './testSchema.js';
+
+it('builds the pool settings for Railway and for Supabase over TLS', () => {
+  const url = 'postgres://postgres.ref:pw@aws-0-eu.pooler.supabase.com:5432/postgres';
+  expect(poolConfig({ DATABASE_URL: url })).toEqual({ connectionString: url });
+  expect(poolConfig({ DATABASE_URL: url, DATABASE_SSL: 'no-verify', DATABASE_POOL_MAX: '5' }))
+    .toEqual({ connectionString: url, max: 5, ssl: { rejectUnauthorized: false } });
+  expect(poolConfig({ DATABASE_URL: url, DATABASE_SSL: 'verify' }).ssl).toEqual({ rejectUnauthorized: true });
+  expect(poolConfig({ DATABASE_URL: url, DATABASE_SSL: 'verify', DATABASE_CA_CERT: 'A\\nB' }).ssl)
+    .toEqual({ rejectUnauthorized: true, ca: 'A\nB' });
+  expect(() => poolConfig({})).toThrow('DATABASE_URL');
+  expect(() => poolConfig({ DATABASE_URL: url, DATABASE_SSL: 'true' })).toThrow('DATABASE_SSL');
+  expect(() => poolConfig({ DATABASE_URL: url, DATABASE_SSL: 'verify', DATABASE_POOL_MAX: '0' })).toThrow('DATABASE_POOL_MAX');
+  expect(() => poolConfig({ DATABASE_URL: url + '?sslmode=require', DATABASE_SSL: 'verify' })).toThrow('sslmode');
+});
 
 it('requires a password for a missing user and leaves existing accounts untouched', async () => {
   const users = async () => (await pool.query('SELECT * FROM users ORDER BY email')).rows;

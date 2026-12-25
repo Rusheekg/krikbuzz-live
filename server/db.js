@@ -1,8 +1,31 @@
 import { readdir, readFile } from 'node:fs/promises';
 import pg from 'pg';
 
-if (!process.env.DATABASE_URL?.trim()) throw new Error('DATABASE_URL is required');
-export const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
+// Unset DATABASE_SSL keeps the driver's own behaviour (Railway's private network needs no TLS).
+// Supabase needs TLS: `no-verify` encrypts without checking the server certificate, `verify`
+// checks it against DATABASE_CA_CERT (PEM text) or the system roots.
+export function poolConfig(env = process.env) {
+  const connectionString = env.DATABASE_URL?.trim();
+  if (!connectionString) throw new Error('DATABASE_URL is required');
+  const config = { connectionString };
+  const max = env.DATABASE_POOL_MAX?.trim();
+  if (max) {
+    if (!/^[1-9]\d?$/.test(max)) throw new Error('DATABASE_POOL_MAX must be a whole number from 1 to 99');
+    config.max = Number(max);
+  }
+  const mode = env.DATABASE_SSL?.trim();
+  if (!mode) return config;
+  if (!['verify', 'no-verify'].includes(mode)) throw new Error('DATABASE_SSL must be verify or no-verify');
+  // The driver lets an sslmode in the URL override this setting, so refuse to guess.
+  if (/[?&]sslmode=/i.test(connectionString)) throw new Error('Remove sslmode from DATABASE_URL when DATABASE_SSL is set');
+  const ca = env.DATABASE_CA_CERT?.trim().replaceAll('\\n', '\n');
+  config.ssl = mode === 'no-verify' ? { rejectUnauthorized: false } : { rejectUnauthorized: true, ...(ca && { ca }) };
+  return config;
+}
+
+export const pool = new pg.Pool(poolConfig());
+// A pooler can drop an idle connection. Without a listener that error would stop the process.
+pool.on('error', () => console.error('Database connection error'));
 
 export async function transaction(work) {
   const client = await pool.connect();

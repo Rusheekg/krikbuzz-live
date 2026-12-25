@@ -440,7 +440,9 @@ See [Railway setup](docs/deploy-railway.md) for all variables. Use one always-on
 Set DATABASE_URL for storage and JWT_SECRET for startup. NODE_ENV=production requires host PORT
 and exact HTTPS origins in CORS_ORIGIN including the live origin. Browser WebSockets use the
 same list. TRUST_PROXY_HOPS defaults to 0. Set 1 only behind Railway's direct edge, using
-X-Real-IP and ignoring incoming X-Forwarded-For. Other hop counts are invalid.
+X-Real-IP and ignoring incoming X-Forwarded-For. Other hop counts are invalid. CLIENT_IP_HEADER may
+name `cf-connecting-ip` instead (Render). DATABASE_SSL (`verify` or `no-verify`), DATABASE_CA_CERT and
+DATABASE_POOL_MAX are optional and unset by default. A second host is described in docs/deploy-render.md.
 Keep both seed emails stable. Passwords are required only for missing accounts. Existing
 accounts keep their hashes and roles.
 
