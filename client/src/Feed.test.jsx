@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import Feed from './Feed.jsx';
 import ScoreBar from './ScoreBar.jsx';
@@ -77,6 +77,25 @@ describe('AI label', () => {
     const { container } = render(view(feed));
     expect(item(container, 1).getByText('AI')).toBeInTheDocument();
     expect(item(container, 2).getByText('AI')).toBeInTheDocument();
+  });
+});
+
+describe('Commentary placeholder', () => {
+  it('shows until the line arrives, and gives up on a ball that never gets one', () => {
+    vi.useFakeTimers();
+    try {
+      let feed = feedReducer(emptyFeed, { type: 'rows', rows: [ball(1), ball(2)] });
+      const { rerender } = render(<Feed feed={feed} status="live" />);
+      expect(screen.getAllByText('Commentary coming…')).toHaveLength(2);
+      feed = feedReducer(feed, { type: 'commentary', message: { type: 'commentary', seq: 1, text: 'Line 1', source: 'template' } });
+      rerender(<Feed feed={feed} status="live" />);
+      expect(screen.getByText('Line 1')).toBeInTheDocument();
+      expect(screen.getAllByText('Commentary coming…')).toHaveLength(1);
+      act(() => vi.advanceTimersByTime(15000));
+      expect(screen.queryByText('Commentary coming…')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

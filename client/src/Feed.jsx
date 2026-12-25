@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import BallChip from './BallChip.jsx';
 import { ballLabel, ballOutcome, battingTeamName } from './feed.js';
 import { groupFeed } from './match.js';
@@ -11,6 +12,19 @@ function OverSummary({ over, current }) {
       {over.wickets > 0 && <> · <span className="num">{over.wickets}</span> wkt{over.wickets === 1 ? '' : 's'}</>}
     </span>
   );
+}
+
+// The server writes a line within about 10 s of the ball. Some balls never reach us with one,
+// so the placeholder gives up instead of promising forever.
+export const COMMENTARY_WAIT_MS = 15000;
+
+function AwaitingCommentary() {
+  const [waiting, setWaiting] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setWaiting(false), COMMENTARY_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  return waiting ? <p className="hint">Commentary coming…</p> : null;
 }
 
 // The ball list is deliberately not a live region: a ball every three seconds would
@@ -66,7 +80,7 @@ export default function Feed({ feed, status, match }) {
                                 <span className="ball-who">{b.bowler} to {b.batter}</span>
                                 <span className="ball-result">{out.text}</span>
                               </p>
-                              {b.commentary && (
+                              {b.commentary ? (
                                 <p className="ball-commentary">
                                   {b.commentary.source === 'llm' && (
                                     <>
@@ -76,7 +90,7 @@ export default function Feed({ feed, status, match }) {
                                   )}
                                   {b.commentary.text}
                                 </p>
-                              )}
+                              ) : <AwaitingCommentary />}
                             </div>
                           </li>
                         );
