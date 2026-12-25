@@ -4,7 +4,7 @@ import Feed from './Feed.jsx';
 import ScoreBar from './ScoreBar.jsx';
 import MatchHero from './MatchHero.jsx';
 import { heroModel } from './match.js';
-import { emptyFeed, feedReducer } from './feed.js';
+import { ballLabel, emptyFeed, feedReducer } from './feed.js';
 
 const ball = (seq, extra = {}) => ({
   seq, cycle: 1, innings: 1, over_no: 1, ball_in_over: seq, batter: 'Arin Vale', bowler: 'Zev Alder',
@@ -53,6 +53,13 @@ describe('Feed', () => {
     expect(firstOver[0]).toHaveTextContent('Launched into the stands.');
     expect(firstOver[2]).toHaveTextContent('Wicket');
   });
+});
+
+it('labels wides and no-balls apart from the legal ball with the same number', () => {
+  const extra = (extra_type, over_no, ball_in_over) => ballLabel(ball(1, { over_no, ball_in_over, extra_type, legal: false }));
+  expect(extra('wide', 9, 1)).toBe('8.2wd');
+  expect(extra('noball', 13, 2)).toBe('12.3nb');
+  expect(ballLabel(ball(2, { over_no: 9, ball_in_over: 2 }))).toBe('8.2');
 });
 
 describe('AI label', () => {

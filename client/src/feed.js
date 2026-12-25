@@ -35,7 +35,8 @@ export function toFeedBall(b) {
 
 export function ballLabel(b) {
   const n = b.legal ? b.ball_in_over : Math.min(b.ball_in_over + 1, 6);
-  return `${b.over_no - 1}.${n}`;
+  const extra = b.extra_type === 'wide' ? 'wd' : b.extra_type === 'noball' ? 'nb' : '';
+  return `${b.over_no - 1}.${n}${extra}`;
 }
 
 export function ballOutcome(b) {
