@@ -19,7 +19,7 @@ flowchart TB
     Comm["commentary.js: 4 workers, 200 waiting"]
     Ground["grounding.js: name, number, vocabulary checks"]
     AI["ai.js: Gemini API, quotas, breakers"]
-    Ask["ask.js: intent regex or LLM type, SQL, facts"]
+    Ask["ask.js: keyword matcher or LLM type, SQL, facts"]
     Mod["moderation.js: blocklist, then LLM"]
   end
 
@@ -104,7 +104,7 @@ The model never decides a fact. Code does, and the model may only reword it.
    - every word is in the fact, a short list of connecting words, or the vocabulary list for that kind of ball or intent.
 3. **Commentary has one more check.** `hasOutcome()` requires wicket words on a wicket, the extra type on a wide or no-ball, and dot-ball wording on a ball with no runs.
 4. **Anything that fails is replaced.** Commentary falls back to a template line. Ask returns its own SQL sentence. Both are built from the same facts, so the fallback is also correct.
-5. **Ask refuses off-topic questions.** `matchIntent()` accepts nine intents by regular expression. Only if it finds none, `classify()` sends the question (up to 200 characters) to Flash-Lite, which must reply with exactly one of those nine names or `NONE`. The name only picks which SQL runs; the reply is never shown. `NONE`, any other text, an error, a timeout or a spent limit returns "I can't answer that from the match data." with `grounded:false`. A model misled by the question could at worst pick the wrong one of the nine, giving a true but irrelevant answer.
+5. **Ask refuses off-topic questions.** `matchIntent()` removes filler words, maps synonyms and requires the whole remaining question to match one of ten intents. Only if it finds none, `classify()` first refuses anything naming a player or using words for predictions, opinions, other overs or unsupported statistics, then sends the question (up to 200 characters) to Flash-Lite, which must reply with exactly one of those ten names or `NONE`. The name only picks which SQL runs; the reply is never shown. `NONE`, any other text, an error, a timeout or a spent limit returns "I can't answer that from the match data." with `grounded:false` and logs a fixed reason code, never the question. A model misled by the question could at worst pick the wrong one of the ten, giving a true but irrelevant answer.
 6. **Ask has a time limit.** Classification and phrasing each get 1500 ms (`withinDeadline()`). Late classification refuses; late phrasing returns the SQL sentence. A classified question can use two Flash-Lite calls.
 7. **Moderation can only add blocks.** `isAbusive()` checks the blocklist first. The LLM is asked only if the blocklist did not match, and only the label `ABUSE` counts. A failed or invalid LLM reply leaves the blocklist result.
 

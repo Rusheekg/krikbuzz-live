@@ -95,7 +95,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Run on 25 Dec 2026 with the iOS voice fix (LLM provider mocked or off, speech API mocked): **179 server tests (9 files) and 72 client tests (9 files) passed, and the client build passed.**
+Run on 25 Dec 2026 with the wider Ask matcher (LLM provider mocked or off, speech API mocked): **206 server tests (9 files) and 72 client tests (9 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -138,7 +138,7 @@ Checked against the code. "Done" means the code implements it and there is a tes
 | M4 | Predictions, lock, idempotent scoring, leaderboard | Done | Lock check in a transaction plus a unique key. Scored inside the ball's own transaction. `over_scored` and `leaderboard` are broadcast after commit. |
 | M5 | Chat, 5 per 10 s, moderation 422 | Done | Rate limit keyed on user and match. Blocklist (English and Hindi, including Devanagari) first, then optional LLM classification. |
 | M6a | AI commentary | **PARTIAL** | Every ball gets a line, written off the live path. It is AI-written (labelled "AI" in the feed) when the free providers respond with a line that passes the checks, otherwise a template. Measured live: AI lines on 49 of 156 balls on 24 Dec and 90 of 127 on 25 Dec. |
-| M6 | Grounded Ask with refusal | Done | Nine Ask intents. Regular expressions match first; otherwise the LLM may only name one of the nine or `NONE`. Anything else is refused. |
+| M6 | Grounded Ask with refusal | Done | Ten Ask intents. A fixed keyword and synonym matcher runs first; otherwise the LLM may only name one of the ten or `NONE`. Anything else is refused. |
 | M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. A real screen-reader pass is not recorded (TODO). |
 | G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
 | G2 | Innings summary | Not done | No such endpoint or screen. `GET /state` has per-innings scores for the match header, but that is not an innings summary. |
@@ -163,7 +163,7 @@ TODO — Verify uptime and test with a real screen reader.
 - **No G1 or G2** (above).
 - **Voice Ask depends on the browser** (see [Voice Ask](#voice-ask)).
 - **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, every fresh ball in a connected room can try Flash-Lite within its shared limits. Remaining balls get templates.
-- **Ask is narrow.** Only nine question types are supported. Common wordings are matched by regular expressions. Other wording is classified by Flash-Lite, so it is refused when the provider is off, failing, slow or out of quota. Classification can be wrong, and a classified question can use two calls from the shared quota.
+- **Ask is narrow.** Only ten question types are supported: top scorer, top wicket taker, score, run rate, overs bowled, required run rate, last over runs, leaderboard leader, who is batting and who is bowling. Natural wordings ("may I know the leaderboard") are matched without AI. Other wording is classified by Flash-Lite, so it is refused when the provider is off, failing, slow or out of quota; the server log then says why (`ask classification failed: <reason>`, never the question). Questions naming a player or asking for predictions, opinions, other overs or unsupported statistics are refused without the model. Classification can be wrong, and a classified question can use two calls from the shared quota.
 - **Moderation falls back to the blocklist.** If the LLM is off, slow or failing, only listed words are blocked.
 - **No password reset or email verification.** Signup has no rate limit of its own (login and Ask have one).
 - **Auth token in `localStorage`** (key `krikbuzz.auth`), as the SPEC requires.

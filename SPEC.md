@@ -246,16 +246,20 @@ Only these intents are supported. Use SQL for the requested match's current cycl
 | `last_over_runs` | Most recently finished over, including extras and any innings-ending partial over |
 | `leaderboard_leader` | First row of the current leaderboard |
 | `who_is_batting` | Striker and non-striker while live |
+| `current_bowler` | The match's current bowler while live |
 
 Break ties by name. The LLM receives only the computed fact for phrasing.
 
-The intent matcher always runs first. Only when it finds nothing, and the question is at most 200 characters, the LLM is asked to classify it as exactly one intent above or `NONE`:
+The intent matcher needs no LLM. It drops filler ("may I know", "can you tell me", "right now", "please"), maps synonyms (batsman, previous, standings, asking rate) and then requires the whole remaining question to match one intent. Any extra word leaves it unmatched.
+
+Only when it finds nothing, and the question is at most 200 characters, the LLM is asked to classify it as exactly one intent above or `NONE`. Questions that name a player, or contain words for predictions, opinions, numbered or other overs, or unsupported statistics (fours, sixes, economy, strike rate, weather and the like), are refused without asking:
 
 - The question is untrusted text. Instructions inside it are ignored.
 - The reply is accepted only if it is exactly one intent name. It selects the query and is never shown. The LLM supplies no facts or numbers.
 - Questions about the future, weather, other matches, a particular over or player, or anything the intents cannot fully answer must be `NONE`.
 - `NONE`, any other reply, a timeout (1500 ms), an error or a rate or budget limit gives the refusal.
 - It uses the Ask limits, Flash-Lite quota and reserve in section 5.1. Every attempt is counted.
+- A failed classification logs one fixed reason code (for example `timeout`, `rpm`, `429`, `budget`, `NONE`, `disabled`). The question, the reply, error text and secrets are never logged.
 
 ### 5.3 Voice Ask (bonus)
 
