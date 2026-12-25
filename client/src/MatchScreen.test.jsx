@@ -67,6 +67,19 @@ describe('Match screen', () => {
     expect(screen.getByRole('region', { name: 'Score summary' })).toHaveTextContent(/Target\s*169/);
   });
 
+  it('drops the boundary moment as soon as the next ball arrives', async () => {
+    render(<App />);
+    await screen.findByRole('list', { name: 'Innings scores' });
+    const send = (seq, batter_runs) => act(() => FakeSocket.all[0].onmessage({ data: JSON.stringify({
+      type: 'ball', seq, cycle: 3, innings: 2, over_no: 17, ball_in_over: seq - 500, batter: 'Arin Vale',
+      bowler: 'Zev Alder', batter_runs, extra_type: null, extra_runs: 0, is_wicket: false, legal: true,
+    }) }));
+    send(501, 6);
+    expect(document.querySelector('.moment')).toHaveTextContent('Six');
+    send(502, 1);
+    expect(document.querySelector('.moment')).toBeNull();
+  });
+
   it('has keyboard tabs that keep typed text, answers and the one WebSocket', async () => {
     render(<App />);
     const tabs = await screen.findAllByRole('tab');

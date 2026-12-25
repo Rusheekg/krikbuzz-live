@@ -74,15 +74,16 @@ const TABS = [
 ];
 const PREFIX = 'match';
 
-// A live wicket or boundary shows a short moment in the hero. Replayed history never does.
+// A live wicket or boundary shows a short moment in the hero until the next ball, or 4 s
+// if none comes. Replayed history never shows one.
 function useMoment(bus) {
   const [moment, setMoment] = useState(null);
   const timer = useRef(0);
   useBus(bus, (message, info) => {
-    if (message.type !== 'ball' || !info?.live) return;
-    const kind = momentOf(message);
-    if (!kind) return;
+    if (message.type !== 'ball') return;
     clearTimeout(timer.current);
+    const kind = info?.live && momentOf(message);
+    if (!kind) return setMoment(null);
     setMoment({ kind, seq: message.seq, batter: message.batter });
     timer.current = setTimeout(() => setMoment(null), 4000);
   });
