@@ -12,7 +12,7 @@ flowchart TB
   end
 
   subgraph Node["One Node process"]
-    API["Express routes: auth, matches, predictions, chat, ask, simulate"]
+    API["Express routes: auth, matches, predictions, chat, ask, summary, push, simulate"]
     Hub["hub.js: rooms, replay, buffer, dedupe, 15s heartbeat"]
     Sim["sim.js: tick every 2.8s, one transaction per ball"]
     Score["score.js: pure rules, no DB or network"]
@@ -60,7 +60,7 @@ Request path summary:
 
 ## Data model
 
-Created by `server/migrations/001_init.sql`, `002_non_striker.sql` and `003_hybrid_ai.sql`. The runner (`migrate()` in `server/db.js`) takes an advisory lock, tracks applied files in `schema_migrations` and applies new ones in name order.
+Created by `server/migrations/001_init.sql`, `002_non_striker.sql`, `003_hybrid_ai.sql` and `004_push.sql`. The runner (`migrate()` in `server/db.js`) takes an advisory lock, tracks applied files in `schema_migrations` and applies new ones in name order.
 
 | Table | Key columns | Notes |
 |---|---|---|
@@ -72,6 +72,7 @@ Created by `server/migrations/001_init.sql`, `002_non_striker.sql` and `003_hybr
 | `predictions` | `match_id`, `cycle`, `user_id`, `innings`, `over_no`, `bucket`, `status` open, locked or scored, `actual_runs`, `points`, `scored_at` | Unique on `(match_id, cycle, user_id, innings, over_no)`. |
 | `chat_messages` | `match_id`, `user_id`, `text`, `created_at` | |
 | `ai_usage` | `(day, model)` primary key, `llm_calls` | One counter per model per UTC day. |
+| `push_subscriptions` | `endpoint` primary key, `user_id` (cascade delete), `p256dh`, `auth`, `created_at`, `last_sent_at` | Web Push subscriptions, one row per device. `last_sent_at` is the 5-minute cooldown claim. Index on `user_id`. |
 | `schema_migrations` | `name` | Migration bookkeeping. |
 
 Indexes: the unique key on `balls (match_id, seq)` serves replay and paging. Also `balls (match_id, cycle, innings, over_no)`, `predictions (match_id, cycle, over_no)`, `predictions (match_id, cycle, user_id)` and `chat_messages (match_id, created_at)`.
@@ -172,7 +173,7 @@ On 23 Dec, Gemma often returned 503 or timed out, so templates and Flash-Lite co
 
 ## What would break first at 100,000 fans
 
-**This is reasoning from reading the code. It has not been tested.** The only load test is 50 WebSocket clients (see the README). Latest run, 26 Dec against Railway, 20 balls: slowest-client delay p50 95.7 ms, p95 101.9 ms, max 106.0 ms; 5 reconnected clients replayed in 198.8 ms; no missing, duplicate or out-of-order balls. Gitleaks v8.30.1 over 45 commits: no leaks. Screen-reader behaviour has not been tested.
+**This is reasoning from reading the code. It has not been tested.** The only load test is 50 WebSocket clients (see the README). Latest run, 26 Dec against Railway after G1, G2, PWA and push, 20 balls: slowest-client delay p50 93.2 ms, p95 128.1 ms, max 216.0 ms; 5 reconnected clients replayed in 346.6 ms; no missing, duplicate or out-of-order balls. Gitleaks v8.30.1 over 58 commits up to b6e4407: no leaks. Screen-reader behaviour has not been tested.
 
 1. **Database reads from the client's `/state` refetch.** `useMatchState` calls `GET /state` after every `ball` message. At one ball per 2.8 s, 100,000 fans would send roughly 36,000 requests per second, each running a query with several sub-selects. The default `pg` pool holds 10 connections. I expect this to fail before the sockets do. Fix: send the batters and bowler in the `ball` message or cache `/state` for a few seconds per match.
 2. **Reconnect storm.** After a restart or deploy every fan reconnects at once and each connection runs `replay()`, a joined query with a sub-select, plus a match lookup. With 10 pooled connections these queue. Fixes: cache recent balls in memory, add jittered client backoff, cap connections.

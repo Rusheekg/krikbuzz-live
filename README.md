@@ -107,7 +107,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Run on 26 Dec 2026 (LLM provider mocked or off, speech API mocked, no real LLM calls): **249 server tests (9 files) and 80 client tests (9 files) passed, and the client build passed.**
+Run on 26 Dec 2026 (LLM provider mocked or off, speech API mocked, no real LLM calls): **279 server tests (12 files) and 97 client tests (12 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -125,9 +125,9 @@ BASE_URL=https://<host> SEED_ADMIN_EMAIL=<admin email> SEED_ADMIN_PASSWORD=<admi
 
 It exits with code 1 if anything failed, there were not exactly 20 timings, the max is above 1000 ms, any seq is missing, duplicated or out of order, or the replay took more than 1000 ms. It moves the demo forward by at least 20 deliveries, so only point it at a service you are happy to advance.
 
-**Latest run against the live Railway site, 50 clients, 20 balls, 26 Dec:** slowest-client delay p50 **95.7 ms**, p95 **101.9 ms**, max **106.0 ms**. No missing, duplicate or out-of-order balls. The 5 reconnected clients replayed in **198.8 ms**.
+**Latest run against the live Railway site, 50 clients, 20 balls, 26 Dec (after G1, G2, PWA and push):** slowest-client delay p50 **93.2 ms**, p95 **128.1 ms**, max **216.0 ms**. No missing, duplicate or out-of-order balls. The 5 reconnected clients replayed in **346.6 ms**.
 
-**Earlier runs, same setup:** on 25 Dec (after commit `83b8fdf`) p50 88.9 ms, p95 108.3 ms, max 132.7 ms, replay 201.4 ms. On 23 Dec (ms):
+**Earlier runs, same setup:** on 26 Dec before those features p50 95.7 ms, p95 101.9 ms, max 106.0 ms, replay 198.8 ms. On 25 Dec (after commit `83b8fdf`) p50 88.9 ms, p95 108.3 ms, max 132.7 ms, replay 201.4 ms. On 23 Dec (ms):
 
 | Run | p50 | p95 | max | Missing, duplicate or out-of-order seqs |
 |---|---|---|---|---|
@@ -146,7 +146,7 @@ Checked against the code. "Done" means the code implements it and there is a tes
 |---|---|---|---|
 | M1 | Auth and roles | Done | Signup (always `fan`), login, JWT with 12 h default expiry, bcrypt cost 10, `requireRole('admin')` on simulate. Login limited to 10/min per IP. Tests cover 401, 403, 400, 409 and the login limit. |
 | M2 | Live feed, seq, scoreboard, restart-safe | Done | `server/sim.js` and `server/score.js`. One transaction per ball. Each ball is drawn from a hash of `cycle:next_seq`, so a restart resumes exactly. |
-| M3 | Fan-out within 1 s, replay in order, no duplicates | Done | `server/hub.js`: subscribe, buffer, replay, dedupe, 15 s heartbeat. Tests cover reconnect, overlap, ordering and truncation. Live load test on 26 Dec: max 106.0 ms. One earlier run on 23 Dec had a delivery at 1118.3 ms (see above). |
+| M3 | Fan-out within 1 s, replay in order, no duplicates | Done | `server/hub.js`: subscribe, buffer, replay, dedupe, 15 s heartbeat. Tests cover reconnect, overlap, ordering and truncation. Live load test on 26 Dec: max 216.0 ms. One earlier run on 23 Dec had a delivery at 1118.3 ms (see above). |
 | M4 | Predictions, lock, idempotent scoring, leaderboard | Done | Lock check in a transaction plus a unique key. Scored inside the ball's own transaction. `over_scored` and `leaderboard` are broadcast after commit. |
 | M5 | Chat, 5 per 10 s, moderation 422 | Done | Rate limit keyed on user and match. Blocklist (English and Hindi, including Devanagari) first, then optional LLM classification. |
 | M6a | AI commentary | **PARTIAL** | Every ball gets a line, written off the live path. It is AI-written (labelled "AI" in the feed) when the free providers respond with a line that passes the checks, otherwise a template. Measured live: AI lines on 49 of 156 balls on 24 Dec and 90 of 127 on 25 Dec. |
@@ -161,7 +161,7 @@ Checked against the code. "Done" means the code implements it and there is a tes
 These were checked by the author outside the repo and are recorded here as reported:
 
 - GitHub Actions CI passed on commit `48fd379`.
-- Gitleaks v8.30.1 scanned all 45 commits and found no leaks.
+- Gitleaks v8.30.1 scanned 58 commits up to b6e4407 and found no leaks.
 - On 23 Dec 2026, the live site passed the signed-out check in an incognito window and the demo fan login worked.
 - The live health endpoint returned `{"status":"ok"}`.
 - Axe accessibility and contrast checks passed at 360px width during the redesign verification.
@@ -173,7 +173,6 @@ Not verified: long-run uptime of the live site, and behaviour with a real screen
 - **Scaling with Redis (G1, not enabled on the live site).** With `REDIS_URL` set, every live event (ball, commentary, chat, over_scored, leaderboard, match_end) is published to Redis and each instance delivers it to its own sockets, so several instances can share one database. Run the simulator on exactly one of them (`RUN_SIMULATOR=0` on the others; it defaults to on). Without `REDIS_URL` nothing changes. If Redis drops, the server logs it once and delivers locally; when it returns, sockets are closed (1012) so clients resume from the database. Still per instance: HTTP rate-limit counters (a user can exceed chat/login limits by spreading requests), the AI per-minute window and breakers, and the AI commentary viewer check (`hasClients` sees only local sockets, so an instance with no viewers writes a template line even if another instance has viewers). Try it: `node --import ./server/env.js scripts/redis-proof.js`.
 - **One process only (without Redis).** The hub rooms, the simulator loop, the commentary queue, the HTTP rate-limit counters, the per-minute AI request window and the AI circuit breakers are all in memory. Run one replica. A restart resets the counters and breakers. The daily AI budget is in the database (`ai_usage`) and survives restarts.
 - **One match.** Only `demo` is seeded. A new match starts 20 s after one ends, and `seq` never resets.
-- **No G1 or G2** (above).
 - **Voice Ask depends on the browser** (see [Voice Ask](#voice-ask)).
 - **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, every fresh ball in a connected room can try Flash-Lite within its shared limits. Remaining balls get templates.
 - **Ask is narrow.** Only fourteen question types are supported: top scorer, top wicket taker, score, run rate, overs bowled, required run rate, last over runs, last over bowler, last wicket, wickets fallen, match status (who won or is winning, never who will win), leaderboard leader, who is batting and who is bowling. Natural English, Hinglish and a few Telugu wordings ("may I know the leaderboard", "score kya hai", "ippudu bowling evaru") are matched without AI; Devanagari Hindi and other wording go to Flash-Lite. A refusal lists what can be asked. Other wording is classified by Flash-Lite, so it is refused when the provider is off, failing, slow or out of quota; the server log then says why (`ask classification failed: <reason>`, never the question). Questions naming a player or asking for predictions, opinions, other overs or unsupported statistics are refused without the model. Classification can be wrong, and a classified question can use two calls from the shared quota.
