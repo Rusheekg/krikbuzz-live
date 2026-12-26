@@ -43,6 +43,14 @@ it('accepts only https endpoints of known push services', () => {
     'https://localhost/x', 'https://fcm.googleapis.com:8443/x', 'not a url']) expect(allowedEndpoint(bad)).toBe(false);
 });
 
+it('accepts a real PushSubscription.toJSON() payload', async () => {
+  enable();
+  const real = { endpoint: good, expirationTime: null, keys: { p256dh: 'B' + 'x'.repeat(86), auth: 'y'.repeat(22) } };
+  await api.post('/api/push/subscribe').set('Authorization', fan).send(real).expect(201);
+  await api.post('/api/push/subscribe').set('Authorization', fan).send({ ...real, expirationTime: 1893456000000 }).expect(201);
+  await api.post('/api/push/subscribe').set('Authorization', fan).send({ ...real, extra: 1 }).expect(400);
+});
+
 it('does nothing when VAPID keys are unset', async () => {
   expect((await api.get('/api/push/key').expect(200)).body.publicKey).toBeNull();
   await subscribe(good).expect(404);

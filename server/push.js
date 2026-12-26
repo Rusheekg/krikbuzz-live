@@ -25,6 +25,7 @@ export function allowedEndpoint(value) {
 
 const sub = z.strictObject({
   endpoint: z.string().max(1000).refine(allowedEndpoint),
+  expirationTime: z.number().nullish(), // browsers always put this key in toJSON(), usually null
   keys: z.strictObject({ p256dh: z.string().min(1).max(200), auth: z.string().min(1).max(100) }),
 });
 const unsub = z.strictObject({ endpoint: z.string().max(1000) });

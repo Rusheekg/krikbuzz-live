@@ -8,17 +8,20 @@ async function logout() {
 }
 
 function NotifyButton({ loggedIn }) {
-  const { status, toggle } = usePush(loggedIn);
+  const { status, error, toggle } = usePush(loggedIn);
   if (status === 'hidden') return null;
   const on = status === 'on';
   return (
+    <>
     <button
       type="button" className="btn btn-quiet btn-small" onClick={toggle} aria-pressed={on}
       disabled={status === 'busy' || status === 'blocked'}
       title={status === 'blocked' ? 'Notifications are blocked in your browser settings' : undefined}
     >
-      {on ? 'Notifications on' : status === 'blocked' ? 'Notifications blocked' : 'Notify me'}
+      {status === 'busy' ? 'Turning on...' : on ? 'Notifications on' : status === 'blocked' ? 'Notifications blocked' : 'Notify me'}
     </button>
+    <span role="status" className="who-name">{error}</span>
+    </>
   );
 }
 

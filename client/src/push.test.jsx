@@ -64,3 +64,13 @@ it('logout removes this device before clearing the login', async () => {
   expect(fetch.mock.calls.find(c => c[0] === '/api/push/unsubscribe')[1].headers.Authorization).toBe('Bearer t');
   expect(sub).toBeNull();
 });
+
+it('shows Turning on... and then names the failing step', async () => {
+  render(<AuthBar />);
+  const button = await screen.findByRole('button', { name: 'Notify me' });
+  fetch.mockImplementation(async url => (String(url).endsWith('/api/push/key') ? json({ publicKey: key }) : { ok: false, status: 400, json: async () => ({}) }));
+  fireEvent.click(button);
+  await screen.findByRole('button', { name: 'Turning on...' });
+  expect(await screen.findByRole('status')).toHaveTextContent('saving on the server failed');
+  expect(screen.getByRole('button', { name: 'Notify me' })).toBeEnabled();
+});
