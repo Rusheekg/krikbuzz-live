@@ -72,6 +72,46 @@ describe('Match screen offline', () => {
     expect(FakeSocket.all).toHaveLength(0);
     expect(Object.keys(localStorage).filter(k => /auth/.test(k))).toHaveLength(0);
   });
+
+  it('builds the offline card from the newest saved state, not an older match list', async () => {
+    localStorage.clear();
+    localStorage.setItem('krikbuzz.lastScores', JSON.stringify({ at: 1000, matches: [{ ...match, innings: 1, target: null, runs: 11, wickets: 0, legal_balls: 8, latest_seq: 8 }] }));
+    localStorage.setItem('krikbuzz.lastState.demo', JSON.stringify({ at: 2000, state: {
+      ...state, innings: 1, latest_seq: 14,
+      innings_scores: [{ innings: 1, team_id: 'tigers', runs: 16, wickets: 1, overs: '2.2' }],
+    } }));
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    render(<App />);
+    expect(await screen.findByText('16/1')).toBeInTheDocument();
+    expect(screen.queryByText('11/0')).toBeNull();
+    expect(screen.getByText(/Arin Vale\*/)).toBeInTheDocument();
+    expect(screen.getByText(/Offline, last updated/).textContent).toContain(new Date(2000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+  });
+});
+
+describe('Match screen result', () => {
+  const keep = { ...match };
+  const keepState = { ...state };
+  const finished = (first, second) => {
+    state.status = 'intermission';
+    state.batters = [];
+    state.bowler = null;
+    state.innings_scores = [{ innings: 1, team_id: 'tigers', ...first }, { innings: 2, team_id: 'lions', ...second }];
+    Object.assign(match, { status: 'intermission', innings: 2, batting_team_id: 'lions', bowling_team_id: 'tigers', batting_team: 'Lions', bowling_team: 'Tigers', runs: second.runs, wickets: second.wickets });
+  };
+  afterEach(() => { Object.assign(match, keep); Object.assign(state, keepState); });
+
+  it('names the winner by wickets without a match_end message', async () => {
+    finished({ runs: 105, wickets: 10, overs: '18.0' }, { runs: 107, wickets: 5, overs: '15.0' });
+    render(<App />);
+    expect(await screen.findByText(/Match over: Lions won by 5 wickets\./)).toBeInTheDocument();
+  });
+
+  it('names the winner by runs', async () => {
+    finished({ runs: 120, wickets: 6, overs: '20.0' }, { runs: 110, wickets: 10, overs: '19.0' });
+    render(<App />);
+    expect(await screen.findByText(/Match over: Tigers won by 10 runs\./)).toBeInTheDocument();
+  });
 });
 
 describe('Match screen', () => {

@@ -1,7 +1,7 @@
 import BallChip from './BallChip.jsx';
 import Ticker from './Ticker.jsx';
 import { resultText } from './feed.js';
-import { rate, teamsInOrder } from './match.js';
+import { rate, resultFromScores, teamsInOrder } from './match.js';
 
 const MOMENT_TEXT = { wicket: 'Wicket', four: 'Four', six: 'Six' };
 
@@ -43,7 +43,7 @@ function TeamRow({ team }) {
 function Summary({ model, match, ended }) {
   if (model.ended) {
     const result = resultText(match, ended);
-    return <p className="equation is-result">{result ?? 'Match finished.'} The next match starts shortly.</p>;
+    return <p className="equation is-result">{result ?? resultFromScores(model.teams) ?? 'Match finished.'} The next match starts shortly.</p>;
   }
   if (model.chase) {
     const { need, ballsLeft, target, rrr } = model.chase;

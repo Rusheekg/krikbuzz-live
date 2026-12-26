@@ -32,6 +32,18 @@ export function legalFromOvers(overs) {
   return (done || 0) * 6 + (part || 0);
 }
 
+
+// "Match over: X won by ..." from the two innings scores, for when no match_end message was seen.
+export function resultFromScores(teams) {
+  const first = teams.find(t => t.score?.innings === 1);
+  const second = teams.find(t => t.score?.innings === 2);
+  if (!first || !second || second.score.wickets == null) return null;
+  const n = (k, word) => `${k} ${word}${k === 1 ? '' : 's'}`;
+  if (second.score.runs > first.score.runs) return `Match over: ${second.name} won by ${n(10 - second.score.wickets, 'wicket')}.`;
+  if (second.score.runs < first.score.runs) return `Match over: ${first.name} won by ${n(first.score.runs - second.score.runs, 'run')}.`;
+  return 'Match over: tied.';
+}
+
 export const rate = n => (n == null ? '–' : n.toFixed(2));
 
 // Runs needed, balls left and the asking rate for an active chase.
