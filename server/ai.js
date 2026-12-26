@@ -89,10 +89,23 @@ async function readLine(response) {
   if (!response.ok) return null;
   const candidate = (await response.json()).candidates?.[0];
   if (candidate?.finishReason !== 'STOP') return null;
-  const line = candidate.content.parts.filter(p => !p.thought).map(p => p.text).join('').trim();
+  return clean(candidate.content.parts.filter(p => !p.thought).map(p => p.text).join(''));
+}
+
+function clean(text) {
+  const line = text?.trim();
   if (!line || line.length > 200 || /[\r\n<>|]|\b(thoughts?|thinking|reasoning|analysis)\b/i.test(line)) return null;
   return line;
 }
+
+async function readChat(response) {
+  if (!response.ok) return null;
+  const choice = (await response.json()).choices?.[0];
+  return choice?.finish_reason === 'stop' ? clean(choice.message?.content) : null;
+}
+
+const nvidiaUrl = 'https://integrate.api.nvidia.com/v1/chat/completions';
+const nvidiaRpm = 25; // stays under NVIDIA's 30 a minute
 
 export function createLLM(env = process.env, request = fetch) {
   const { LLM_PROVIDER, LLM_API_KEY } = env;
@@ -106,10 +119,47 @@ export function createLLM(env = process.env, request = fetch) {
     flashRpm, Math.min(450, Number(env.LLM_SECONDARY_DAILY_BUDGET)),
     Number(env.LLM_SECONDARY_RESERVED), 8, Number(env.LLM_SECONDARY_COMMENTARY_RPM ?? 2));
 
-  return async function generate(kind, instruction, data, {
+  const nv = { model: env.NVIDIA_MODEL || 'meta/llama-3.1-8b-instruct', starts: [], pausedUntil: 0 };
+
+  // Free tier: no daily budget or ai_usage row. Any miss falls through to the Gemini chain.
+  async function nvidia(instruction, fact, { skipReason, onMiss, expires }) {
+    const miss = reason => {
+      onMiss?.(nv.model, reason);
+      return null;
+    };
+    const now = Date.now();
+    const skip = skipReason();
+    if (skip) return miss(skip);
+    if (!env.NVIDIA_API_KEY) return miss('missing_key');
+    if (now < nv.pausedUntil) return miss('429');
+    while (nv.starts.length && nv.starts[0] <= now - minute) nv.starts.shift();
+    if (nv.starts.length >= nvidiaRpm) return miss('rpm');
+    nv.starts.push(now);
+    let response, text;
+    try {
+      response = await request(nvidiaUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + env.NVIDIA_API_KEY },
+        body: JSON.stringify({
+          model: nv.model, max_tokens: 48, temperature: 0.3, stream: false,
+          messages: [{ role: 'system', content: instruction }, { role: 'user', content: String(fact) }],
+        }),
+        signal: AbortSignal.timeout(Math.max(1, Math.floor(Math.min(2000, expires - now)))),
+      });
+      if (response.status === 429) nv.pausedUntil = Date.now() + retryAfter(response);
+      text = await readChat(response);
+    } catch (error) {
+      // Never surface provider errors: they can carry credentials or untrusted text.
+      return miss(error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'timeout' : 'provider');
+    }
+    return text ? { text, model: nv.model } : miss(response.ok ? 'validation' : String(response.status));
+  }
+
+  async function generate(kind, instruction, data, {
     route = 'primary', skipReason = () => null, priority = true, onMiss, expires = Infinity,
   } = {}) {
     const commentary = kind === 'commentary';
+    if (commentary && route === 'nvidia') return nvidia(instruction, data, { skipReason, onMiss, expires });
     const gate = !commentary || route === 'flash' ? secondary : route === 'backup' ? backup : primary;
     const timeout = kind === 'moderation' ? 2000 : Number(env.LLM_TIMEOUT_MS ?? 2000);
     const miss = reason => {
@@ -155,7 +205,9 @@ export function createLLM(env = process.env, request = fetch) {
     if (text) return { text, model: gate.model };
     miss(response.ok ? 'validation' : String(response.status));
     return null;
-  };
+  }
+  generate.nvidia = Boolean(env.NVIDIA_API_KEY);
+  return generate;
 }
 
 export const generate = createLLM();

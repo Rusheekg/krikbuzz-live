@@ -18,13 +18,14 @@ flowchart TB
     Score["score.js: pure rules, no DB or network"]
     Comm["commentary.js: 4 workers, 200 waiting"]
     Ground["grounding.js: name, number, vocabulary checks"]
-    AI["ai.js: Gemini API, quotas, breakers"]
+    AI["ai.js: NVIDIA NIM, Gemini API, quotas, breakers"]
     Ask["ask.js: keyword matcher or LLM type, SQL, facts"]
     Mod["moderation.js: blocklist, then LLM"]
   end
 
   DB[("PostgreSQL 16")]
   Google["Google Gemini API: Gemma 4 and Flash-Lite"]
+  Nvidia["NVIDIA NIM (optional, first)"]
 
   UI -->|"REST JSON, Bearer token"| API
   Stream <-->|"WebSocket /ws?matchId&since"| Hub
@@ -40,6 +41,7 @@ flowchart TB
   API --> Ask
   API --> Mod --> AI
   AI --> Google
+  AI --> Nvidia
   AI -->|"daily usage count"| DB
   Comm -->|"one line per ball"| DB
   Comm -->|"commentary message"| Hub
@@ -122,7 +124,7 @@ What this does not prove: it checks names, numbers, order and vocabulary, not me
 
 `enqueueCommentary` (`createCommentaryQueue()` in `server/commentary.js`) runs after commit, so the feed is never delayed by AI.
 
-**Order for each ball:** Gemma 26B (`LLM_MODEL`), then Gemma 31B (`gemma-4-31b-it`, fixed in code), then Flash-Lite (`LLM_SECONDARY_MODEL`), then a template. Each model is tried at most once. The next one is tried on any miss: a skipped attempt, timeout, HTTP error (503 included, never retried) or a line that fails the checks.
+**Order for each ball:** NVIDIA NIM (`NVIDIA_MODEL`, only when `NVIDIA_API_KEY` is set), then Gemma 26B (`LLM_MODEL`), then Gemma 31B (`gemma-4-31b-it`, fixed in code), then Flash-Lite (`LLM_SECONDARY_MODEL`), then a template. Each model is tried at most once. The next one is tried on any miss: a skipped attempt, timeout, HTTP error (503 included, never retried) or a line that fails the checks.
 
 - **Queue:** four workers and up to 200 waiting balls. Beyond that, or with nobody connected to the match, the ball gets a template immediately. On startup `recoverCommentary()` fills any ball left without a line with a template and never overwrites an existing line.
 - **Freshness:** a model request starts only while someone is connected and the ball is under 10 seconds old. Late results are discarded and the template is used.
@@ -138,6 +140,7 @@ What this does not prove: it checks names, numbers, order and vocabulary, not me
 | Flash-Lite (shared with Ask and moderation) | up to 12, ordinary commentary at most 8 | up to 450 | `LLM_SECONDARY_RPM`, `LLM_SECONDARY_DAILY_BUDGET`, `LLM_SECONDARY_RESERVED` |
 
 - The settings can lower these caps but not raise them. A missing or non-positive RPM or budget disables the model.
+- **NVIDIA NIM:** `route: 'nvidia'` in `createLLM()` posts to `https://integrate.api.nvidia.com/v1/chat/completions` with the ball fact only, `max_tokens` 48 and a 2000 ms timeout (cut by the 10-second window). It has its own in-memory limit of 25 requests per rolling minute, a pause on 429 for `Retry-After`, and no `ai_usage` row. Any miss (429, 5xx, timeout, bad or ungrounded line) continues down the chain below. `generate.nvidia` is false without a key, so the queue skips it and nothing changes.
 - If no WebSocket client is connected to a match, its commentary uses the template and makes no model call or `ai_usage` reservation; this is checked again just before reserving. Flash-Lite commentary is also limited to `LLM_SECONDARY_COMMENTARY_RPM` (default 2) calls per rolling minute, with one slot kept for wickets, fours and sixes, so Ask and moderation keep quota.
 - With `LLM_SECONDARY_RESERVED=100` and a budget of 450, commentary stops once Flash-Lite has 350 calls that day. The last quarter of that allowance (88) is kept for wickets, fours and sixes, so ordinary commentary stops at 262.
 - Every request sent counts, including failures and timeouts. It is counted in `ai_usage` before it is sent. A limit never causes a wait: the ball moves on to the next option.

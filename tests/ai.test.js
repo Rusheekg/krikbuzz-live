@@ -551,3 +551,62 @@ it('limits Flash-Lite commentary to 2 a minute, keeping the last slot for priori
   expect(await priority()).toMatchObject({ text: good });
   expect(request).toHaveBeenCalledTimes(4);
 });
+
+const nv = { ...env, NVIDIA_API_KEY: 'nvapi-dummy', NVIDIA_MODEL: 'meta/llama-3.1-8b-instruct' };
+const chat = (text = good, finish_reason = 'stop') =>
+  Response.json({ choices: [{ finish_reason, message: { content: text } }] });
+const viaNvidia = nvidia => vi.fn(url => url.includes('nvidia.com') ? nvidia(url) : response());
+
+it('NVIDIA writes the line first with a short capped request, a 2000 ms timeout and no ai_usage row', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const request = viaNvidia(() => chat());
+  expect(await comment(createLLM(nv, request))).toEqual([good, 'llm', nv.NVIDIA_MODEL]);
+  expect(request).toHaveBeenCalledTimes(1);
+  const [url, options] = request.mock.calls[0];
+  expect(url).toBe('https://integrate.api.nvidia.com/v1/chat/completions');
+  expect(options.headers.Authorization).toBe('Bearer nvapi-dummy');
+  const body = JSON.parse(options.body);
+  expect(body).toMatchObject({ model: nv.NVIDIA_MODEL, max_tokens: 48, stream: false });
+  expect(body.messages.map(m => m.role)).toEqual(['system', 'user']);
+  expect(body.messages[1].content).toBe('Arin Vale hits 4 runs off Rune Frost!');
+  expect(timeout.mock.calls).toEqual([[2000]]);
+  expect(await usage()).toEqual({});
+});
+
+it.each([
+  ['429', () => new Response(null, { status: 429, headers: { 'Retry-After': '30' } })],
+  ['503', () => unavailable(503)],
+  ['timeout', () => { throw new DOMException('private', 'TimeoutError'); }],
+  ['rejected output', () => chat('Arin Vale scores 9 runs off Rune Frost!')],
+  ['truncated output', () => chat(good, 'length')],
+])('falls back to the Gemini chain after NVIDIA %s', async (reason, nvidia) => {
+  const onResult = vi.fn();
+  const request = viaNvidia(nvidia);
+  const llm = createLLM(nv, request);
+  expect(await comment(llm, { ...ball }, () => true, onResult)).toEqual([good, 'llm', env.LLM_MODEL]);
+  expect(onResult.mock.calls[0][0]).toBe(nv.NVIDIA_MODEL);
+  expect(onResult.mock.calls[0][1]).toBe({ 'rejected output': 'validation', 'truncated output': 'validation' }[reason] ?? reason);
+  expect(JSON.stringify(onResult.mock.calls)).not.toContain('nvapi');
+  if (reason === '429') {
+    await comment(llm);
+    expect(request.mock.calls.filter(([url]) => url.includes('nvidia.com'))).toHaveLength(1); // paused
+  }
+});
+
+it('stays under 30 NVIDIA requests a minute', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  const request = viaNvidia(() => chat());
+  const llm = createLLM(nv, request);
+  const run = () => llm('commentary', '', 'fact', { route: 'nvidia' });
+  for (let i = 0; i < 25; i++) expect(await run()).toBeTruthy();
+  expect(await run()).toBeNull();
+  now.mockReturnValue(61000);
+  expect(await run()).toBeTruthy();
+});
+
+it('never calls NVIDIA without a key or a viewer', async () => {
+  const request = viaNvidia(() => chat());
+  expect(await comment(createLLM({ ...nv, NVIDIA_API_KEY: '' }, request))).toEqual([good, 'llm', env.LLM_MODEL]);
+  expect(await comment(createLLM(nv, request), { ...ball }, () => false)).toEqual([template(ball), 'template']);
+  expect(request.mock.calls.some(([url]) => url.includes('nvidia.com'))).toBe(false);
+});

@@ -1,4 +1,5 @@
 import { pool } from './db.js';
+import { generate } from './ai.js';
 import { rephrase } from './grounding.js';
 import { broadcast, hasClients, messages } from './hub.js';
 
@@ -110,7 +111,11 @@ export function createCommentaryQueue({ connected = hasClients, write = storeLin
     try {
       const reason = skipReason();
       if (reason) onResult(primary, reason);
-      else line = await attempt('primary');
+      else {
+        const nvidia = (llm ?? generate).nvidia;
+        if (nvidia) line = await attempt('nvidia');
+        if (!line && (!nvidia || !skipReason())) line = await attempt('primary');
+      }
       if (!line && !skipReason()) line = await attempt('backup');
       if (!line && !skipReason()) line = await attempt('flash');
     } catch {
