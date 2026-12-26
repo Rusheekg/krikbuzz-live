@@ -1,8 +1,25 @@
 import { openPanel, signOut, useAuthState } from './authStore.js';
+import { forgetPush, usePush } from './push.js';
 
-function logout() {
+async function logout() {
+  await forgetPush(); // needs the token, so it runs before signOut
   signOut();
   document.getElementById('main')?.focus({ preventScroll: true }); // the button is gone
+}
+
+function NotifyButton({ loggedIn }) {
+  const { status, toggle } = usePush(loggedIn);
+  if (status === 'hidden') return null;
+  const on = status === 'on';
+  return (
+    <button
+      type="button" className="btn btn-quiet btn-small" onClick={toggle} aria-pressed={on}
+      disabled={status === 'busy' || status === 'blocked'}
+      title={status === 'blocked' ? 'Notifications are blocked in your browser settings' : undefined}
+    >
+      {on ? 'Notifications on' : status === 'blocked' ? 'Notifications blocked' : 'Notify me'}
+    </button>
+  );
 }
 
 export default function AuthBar() {
@@ -14,6 +31,7 @@ export default function AuthBar() {
           <span className="avatar" aria-hidden="true">{auth.user.name.trim().charAt(0).toUpperCase()}</span>
           <span className="who-name">{auth.user.name}</span>
         </span>
+        <NotifyButton loggedIn />
         <button type="button" className="btn btn-quiet btn-small" onClick={logout}>Log out</button>
       </div>
     );

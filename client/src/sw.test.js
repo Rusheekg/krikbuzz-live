@@ -30,3 +30,23 @@ it('manifest has the icons it points to', () => {
   expect(m.display).toBe('standalone');
   for (const i of m.icons) expect(() => readFileSync(`public${i.src}`)).not.toThrow();
 });
+
+it('shows a push as a notification and opens the match on click', async () => {
+  const handlers = {};
+  const shown = [];
+  const opened = [];
+  const self = {
+    location: { origin: 'https://k.test' },
+    addEventListener: (t, f) => { handlers[t] = f; },
+    registration: { showNotification: (title, o) => { shown.push([title, o]); return Promise.resolve(); } },
+    clients: { matchAll: async () => [], openWindow: async u => { opened.push(u); } },
+  };
+  new Function('self', 'caches', 'fetch', readFileSync('public/sw.js', 'utf8'))(self, {}, () => {});
+  const run = async fn => { let p; fn({ waitUntil: x => { p = x; } }); await p; };
+  await run(e => handlers.push({ ...e, data: { json: () => ({ title: 'Wicket', body: 'X is out', url: '/#/match/demo' }) } }));
+  expect(shown[0][0]).toBe('Wicket');
+  await run(e => handlers.push({ ...e, data: null })); // malformed: generic text, never throws
+  expect(shown[1][0]).toBe('Krikbuzz Live');
+  await run(e => handlers.notificationclick({ ...e, notification: { close() {}, data: { url: '/#/match/demo' } } }));
+  expect(opened[0]).toBe('https://k.test/#/match/demo');
+});

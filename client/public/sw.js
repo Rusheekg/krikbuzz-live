@@ -11,6 +11,23 @@ self.addEventListener('activate', event => {
   );
 });
 
+self.addEventListener('push', event => {
+  let note = {};
+  try { note = event.data.json(); } catch { /* show the generic text */ }
+  event.waitUntil(self.registration.showNotification(note.title || 'Krikbuzz Live', {
+    body: note.body || 'Match update', icon: '/icon-192.png', badge: '/icon-192.png', tag: 'krikbuzz', data: { url: note.url || '/' },
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || '/', self.location.origin).href;
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    const open = list.find(c => c.url.startsWith(self.location.origin));
+    return open ? open.focus().then(c => { c.navigate?.(url); }) : self.clients.openWindow(url);
+  }));
+});
+
 const shell = url => url.origin === self.location.origin && !/^\/(api|ws)(\/|$)/.test(url.pathname);
 
 self.addEventListener('fetch', event => {

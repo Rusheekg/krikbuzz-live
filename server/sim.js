@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { enqueueCommentary } from './commentary.js';
 import { pool, transaction } from './db.js';
 import { broadcast, messages } from './hub.js';
+import { notifyEvent } from './push.js';
 import { scoreOver } from './predictions.js';
 import { inningsOver, isLegal, matchResult, oversString, requiredRate, runRate } from './score.js';
 
@@ -138,18 +139,19 @@ export async function tick(matchId, { manual = false } = {}) {
     const inningsEnded = state.innings !== ball.innings || state.status === 'intermission';
     const over = ball.ball_in_over === 6 || inningsEnded
       ? await scoreOver(client, ball, inningsEnded) : null;
-    return { ball, scoreboard, result: matchResult(state), batter, bowler, over };
+    return { ball, scoreboard, result: matchResult(state), batter, bowler, over, inningsEnded };
   });
   if (!outcome) return null;
 
   // Both the timer and admin route publish only after transaction() commits.
-  const { ball, scoreboard, result, batter, bowler, over } = outcome;
+  const { ball, scoreboard, result, batter, bowler, over, inningsEnded } = outcome;
   broadcast(matchId, messages.ball(ball, batter, bowler, scoreboard));
   if (over) {
     broadcast(matchId, messages.overScored(ball.cycle, ball.innings, ball.over_no, over.runs, over.bucket), ball.seq);
     broadcast(matchId, messages.leaderboard(ball.cycle, over.rows), ball.seq);
   }
   if (result) broadcast(matchId, messages.matchEnd(ball.cycle, result), ball.seq);
+  notifyEvent(matchId, { ball: { ...ball, batter }, scoreboard, result, inningsEnded });
   enqueueCommentary({ ...ball, batter, bowler });
   return { ball, scoreboard, result };
 }

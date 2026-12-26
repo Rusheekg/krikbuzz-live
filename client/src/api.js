@@ -70,6 +70,10 @@ export function postAsk(matchId, question) {
   return request(`${match(matchId)}/ask`, { method: 'POST', body: { question }, auth: false });
 }
 
+export const fetchPushKey = async signal => (await request('/api/push/key', { signal, auth: false })).publicKey;
+export const savePushSubscription = sub => request('/api/push/subscribe', { method: 'POST', body: sub });
+export const removePushSubscription = endpoint => request('/api/push/unsubscribe', { method: 'POST', body: { endpoint } });
+
 export function socketUrl(matchId, since) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`;

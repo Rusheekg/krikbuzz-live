@@ -36,12 +36,12 @@ it('creates the section 4 tables and indexes and applies the migration once', as
   await migrate();
   const migrations = await pool.query('SELECT name FROM schema_migrations ORDER BY name');
   expect(migrations.rows.map(row => row.name)).toEqual([
-    '001_init.sql', '002_non_striker.sql', '003_hybrid_ai.sql',
+    '001_init.sql', '002_non_striker.sql', '003_hybrid_ai.sql', '004_push.sql',
   ]);
   const tables = await pool.query('SELECT tablename FROM pg_tables WHERE schemaname = current_schema()');
   expect(tables.rows.map(row => row.tablename).sort()).toEqual([
     'ai_usage', 'balls', 'chat_messages', 'matches', 'players',
-    'predictions', 'schema_migrations', 'teams', 'users',
+    'predictions', 'push_subscriptions', 'schema_migrations', 'teams', 'users',
   ]);
   const indexes = await pool.query('SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()');
   for (const suffix of [

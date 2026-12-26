@@ -11,6 +11,7 @@ import { matchRoutes } from './routes/matches.js';
 import { predictionRoutes } from './routes/predictions.js';
 import { chatRoutes } from './routes/chat.js';
 import { askRoutes } from './routes/ask.js';
+import { pushRoutes } from './push.js';
 
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../client/dist');
 
@@ -29,6 +30,7 @@ export function createApp({ isAbusive } = {}) {
   });
 
   authRoutes(app);
+  pushRoutes(app);
   const matches = express.Router();
   matchRoutes(matches);
   predictionRoutes(matches);
