@@ -2,7 +2,7 @@
 
 A real-time cricket match centre with AI. A simulator plays an endless demo match (`demo`, Tigers v Lions, fictional players), targeting one ball every 2.8 seconds. Fans watch the scoreboard and ball-by-ball feed, predict the runs in the next over, chat, and ask questions about the match. Round 2 build, solo.
 
-**Live:** https://krikbuzz-live-production-0f2e9dd9.up.railway.app
+**Live:** https://krikbuzz-live-app.up.railway.app
 
 Stack: Node 22 (ESM), Express, `ws`, PostgreSQL 16, React + Vite (plain CSS). One Node process serves the API, the WebSocket hub, the simulator and the built client. Design details are in [ARCHITECTURE.md](ARCHITECTURE.md). Deployment is in [docs/deploy-railway.md](docs/deploy-railway.md). Railway is the live site. The contract is [SPEC.md](SPEC.md).
 

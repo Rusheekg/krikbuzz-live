@@ -16,7 +16,7 @@
 | PORT | Listening port supplied automatically by Railway | `<assigned-port>` |
 | DATABASE_URL | Migration and runtime connection, adjust service name as needed | `${{Postgres.DATABASE_URL}}` |
 | JWT_SECRET | Sign and verify sessions. The server refuses to start if it is empty or `change-me` | `<random-64-chars>` |
-| CORS_ORIGIN | Exact HTTPS browser origins for HTTP and WebSocket, comma separated, no wildcards, no path or trailing slash. The current live origin is `https://krikbuzz-live-production-0f2e9dd9.up.railway.app` | `https://<service>.up.railway.app` |
+| CORS_ORIGIN | Exact HTTPS browser origins for HTTP and WebSocket, comma separated, no wildcards, no path or trailing slash. The current live origin is `https://krikbuzz-live-app.up.railway.app` | `https://<service>.up.railway.app` |
 | TRUST_PROXY_HOPS | Trust the direct Railway edge for IP limits | `1` |
 | SEED_ADMIN_EMAIL | Identify admin | `<admin>@example.test` |
 | SEED_ADMIN_PASSWORD | First creation only, at least eight characters with a letter and digit | `<random-alphanumeric-32-chars>` |
