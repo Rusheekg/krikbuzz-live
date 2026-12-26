@@ -1,10 +1,12 @@
 import { WebSocket, WebSocketServer } from 'ws';
+import { redisBus } from './bus.js';
 import { origins } from './network.js';
 import { pool } from './db.js';
 import { subscription } from './schemas.js';
 import { requiredRate, runRate } from './score.js';
 
 const rooms = new Map();
+let bus = null;
 
 export function hasClients(matchId) {
   return Boolean(rooms.get(matchId)?.size);
@@ -29,11 +31,18 @@ export const messages = {
   error: code => ({ type: 'error', code }),
 };
 
-export function broadcast(matchId, message, afterSeq) {
+function deliverLocal(matchId, message, afterSeq) {
   const room = rooms.get(matchId);
   if (!room) return 0;
   for (const deliver of room) deliver(message, afterSeq);
   return room.size;
+}
+
+// With Redis every instance, this one included, delivers from the bus, so each client gets one copy.
+export function broadcast(matchId, message, afterSeq) {
+  if (!bus) return deliverLocal(matchId, message, afterSeq);
+  bus.publish({ matchId, message, afterSeq }).catch(() => deliverLocal(matchId, message, afterSeq));
+  return 0;
 }
 
 function replayBall(row) {
@@ -134,7 +143,8 @@ async function subscribe(socket, url) {
   for (const [message, afterSeq] of queued) deliver(message, afterSeq);
 }
 
-export function attachHub(server) {
+export function attachHub(server, options = {}) {
+  bus = options.bus ?? (process.env.REDIS_URL ? redisBus(process.env.REDIS_URL) : null);
   const allowed = origins();
   const hub = new WebSocketServer({
     server, path: '/ws',
@@ -163,6 +173,12 @@ export function attachHub(server) {
       }
     }
   }, 15000);
-  hub.once('close', () => clearInterval(timer));
+  bus?.onMessage(({ matchId, message, afterSeq }) => deliverLocal(matchId, message, afterSeq));
+  bus?.onReconnect(() => { for (const socket of hub.clients) socket.close(1012); });
+  hub.once('close', () => {
+    clearInterval(timer);
+    bus?.close();
+    bus = null;
+  });
   return hub;
 }

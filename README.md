@@ -43,6 +43,7 @@ Copy it to `.env`. `.env` is git-ignored and must never be committed. The server
 | `JWT_SECRET` | Replace `change-me`. The server refuses to start with an empty value or `change-me`. |
 | `SEED_ADMIN_PASSWORD`, `SEED_FAN_PASSWORD` | Set both before the first `npm run db:migrate`. |
 | `LLM_PROVIDER` | Leave as `none` to run without AI. Set `google` or `gemini` plus `LLM_API_KEY` to turn it on. The other `LLM_*` values are rate and budget limits. A model whose RPM or daily budget is missing or not positive is disabled. |
+| `REDIS_URL`, `RUN_SIMULATOR` | Optional. `REDIS_URL` turns on cross-instance fan-out. `RUN_SIMULATOR=0` stops this instance's simulator (default on). |
 | `CORS_ORIGIN` | Exact origins, comma separated. In production they must be HTTPS and no wildcards are allowed. |
 | `TRUST_PROXY_HOPS` | `0` locally. `1` only behind Railway's or Render's edge. Any other value is rejected. |
 | `CLIENT_IP_HEADER` | Optional. `x-real-ip` (default, Railway) or `cf-connecting-ip` (Render). Read only when `TRUST_PROXY_HOPS=1`. |
@@ -151,7 +152,7 @@ Checked against the code. "Done" means the code implements it and there is a tes
 | M6a | AI commentary | **PARTIAL** | Every ball gets a line, written off the live path. It is AI-written (labelled "AI" in the feed) when the free providers respond with a line that passes the checks, otherwise a template. Measured live: AI lines on 49 of 156 balls on 24 Dec and 90 of 127 on 25 Dec. |
 | M6 | Grounded Ask with refusal | Done | Fourteen Ask intents, asked in English, Roman-letter Hinglish or a few Telugu phrases. A fixed keyword and synonym matcher runs first; otherwise the LLM may only name one of the fourteen or `NONE`. Anything else is refused. |
 | M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. The home list refreshes every 10 s and the announcer joins lines that arrive within 1 s (both covered by client tests). **Not tested with a real screen reader.** |
-| G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
+| G1 | Redis pub/sub | Built, tested locally, not enabled on the live site | Set `REDIS_URL` to share live events between instances. Unit tests use a fake Redis; the two-instance proof (`scripts/redis-proof.js`) needs a real Redis. See Scaling below. |
 | G2 | Innings summary | Done | `GET /api/matches/:id/summary` returns the latest finished innings (team, score, one sentence, up to 3 highlights: top scorer, best bowler, biggest over) or `null`. Facts come from SQL on stored balls. With AI on, the sentence is reworded through the grounding check (1.5 s deadline) and cached per match, cycle and innings; `source` says `llm` or `template`. The match page shows a small card only when a summary exists. No database change. |
 | Bonus | Voice "Ask the match" | Done in code | Mic button on the Ask tab, `en-IN`, answer read aloud (not on iOS) with a stop button. Tested with a mocked speech API. A first iPhone test found repeat questions failing; the fix is not yet retested on a device. See [Voice Ask](#voice-ask). |
 
@@ -169,7 +170,8 @@ Not verified: long-run uptime of the live site, and behaviour with a real screen
 
 ## Known limitations
 
-- **One process only.** The hub rooms, the simulator loop, the commentary queue, the HTTP rate-limit counters, the per-minute AI request window and the AI circuit breakers are all in memory. Run one replica. A restart resets the counters and breakers. The daily AI budget is in the database (`ai_usage`) and survives restarts.
+- **Scaling with Redis (G1, not enabled on the live site).** With `REDIS_URL` set, every live event (ball, commentary, chat, over_scored, leaderboard, match_end) is published to Redis and each instance delivers it to its own sockets, so several instances can share one database. Run the simulator on exactly one of them (`RUN_SIMULATOR=0` on the others; it defaults to on). Without `REDIS_URL` nothing changes. If Redis drops, the server logs it once and delivers locally; when it returns, sockets are closed (1012) so clients resume from the database. Still per instance: HTTP rate-limit counters (a user can exceed chat/login limits by spreading requests), the AI per-minute window and breakers, and the AI commentary viewer check (`hasClients` sees only local sockets, so an instance with no viewers writes a template line even if another instance has viewers). Try it: `node --import ./server/env.js scripts/redis-proof.js`.
+- **One process only (without Redis).** The hub rooms, the simulator loop, the commentary queue, the HTTP rate-limit counters, the per-minute AI request window and the AI circuit breakers are all in memory. Run one replica. A restart resets the counters and breakers. The daily AI budget is in the database (`ai_usage`) and survives restarts.
 - **One match.** Only `demo` is seeded. A new match starts 20 s after one ends, and `seq` never resets.
 - **No G1 or G2** (above).
 - **Voice Ask depends on the browser** (see [Voice Ask](#voice-ask)).

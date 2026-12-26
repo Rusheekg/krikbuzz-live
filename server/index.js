@@ -8,7 +8,8 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Set a 
 const app = createApp();
 recoverCommentary().catch(() => console.error('Commentary recovery failed'));
 const server = app.listen(port, () => {
-  startSimulator('demo');
+  // One instance owns the simulator when several share a database. Default on.
+  if (!['0', 'false', 'off'].includes(process.env.RUN_SIMULATOR?.toLowerCase())) startSimulator('demo');
   console.log(`Krikbuzz Live listening on port ${port}`);
 });
 attachHub(server);

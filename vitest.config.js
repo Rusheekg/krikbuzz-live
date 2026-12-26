@@ -5,6 +5,6 @@ export default defineConfig({
   test: {
     include: ['tests/**/*.test.js'],
     // Never inherit live provider credentials from the server's environment.
-    env: { LLM_PROVIDER: 'none', LLM_API_KEY: '' },
+    env: { LLM_PROVIDER: 'none', LLM_API_KEY: '', REDIS_URL: '' },
   },
 });
