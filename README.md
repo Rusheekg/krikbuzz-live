@@ -4,7 +4,7 @@ A real-time cricket match centre with AI. A simulator plays an endless demo matc
 
 **Live:** https://krikbuzz-live-production-0f2e9dd9.up.railway.app
 
-Stack: Node 22 (ESM), Express, `ws`, PostgreSQL 16, React + Vite (plain CSS). One Node process serves the API, the WebSocket hub, the simulator and the built client. Design details are in [ARCHITECTURE.md](ARCHITECTURE.md). Deployment is in [docs/deploy-railway.md](docs/deploy-railway.md). The contract is [SPEC.md](SPEC.md).
+Stack: Node 22 (ESM), Express, `ws`, PostgreSQL 16, React + Vite (plain CSS). One Node process serves the API, the WebSocket hub, the simulator and the built client. Design details are in [ARCHITECTURE.md](ARCHITECTURE.md). Deployment is in [docs/deploy-railway.md](docs/deploy-railway.md). Railway is the live site. The contract is [SPEC.md](SPEC.md).
 
 ## Test logins
 
@@ -46,7 +46,7 @@ Copy it to `.env`. `.env` is git-ignored and must never be committed. The server
 | `CORS_ORIGIN` | Exact origins, comma separated. In production they must be HTTPS and no wildcards are allowed. |
 | `TRUST_PROXY_HOPS` | `0` locally. `1` only behind Railway's or Render's edge. Any other value is rejected. |
 | `CLIENT_IP_HEADER` | Optional. `x-real-ip` (default, Railway) or `cf-connecting-ip` (Render). Read only when `TRUST_PROXY_HOPS=1`. |
-| `DATABASE_SSL`, `DATABASE_CA_CERT`, `DATABASE_POOL_MAX` | Optional, for Supabase. Unset keeps the default behaviour. See [docs/deploy-render.md](docs/deploy-render.md), the second deployment guide. |
+| `DATABASE_SSL`, `DATABASE_CA_CERT`, `DATABASE_POOL_MAX` | Optional, for Supabase. Unset keeps the default behaviour. See [docs/deploy-render.md](docs/deploy-render.md): Render with Supabase was a one-off trial and is suspended. |
 
 With `LLM_PROVIDER=none` everything still works: commentary uses templates, Ask answers come from SQL (unusual wording is refused) and chat moderation uses the blocklist only.
 
@@ -97,7 +97,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Run on 26 Dec 2026 with the match status type (LLM provider mocked or off, speech API mocked): **247 server tests (9 files) and 78 client tests (9 files) passed, and the client build passed.**
+Run on 26 Dec 2026 (LLM provider mocked or off, speech API mocked, no real LLM calls): **249 server tests (9 files) and 80 client tests (9 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -115,9 +115,9 @@ BASE_URL=https://<host> SEED_ADMIN_EMAIL=<admin email> SEED_ADMIN_PASSWORD=<admi
 
 It exits with code 1 if anything failed, there were not exactly 20 timings, the max is above 1000 ms, any seq is missing, duplicated or out of order, or the replay took more than 1000 ms. It moves the demo forward by at least 20 deliveries, so only point it at a service you are happy to advance.
 
-**Latest run against the live URL, 50 clients, 25 Dec, after commit `83b8fdf`:** delivery p50 **88.9 ms**, p95 **108.3 ms**, max **132.7 ms**. No missing, duplicate or out-of-order balls. The 5 reconnected clients replayed in **201.4 ms**.
+**Latest run against the live Railway site, 50 clients, 20 balls, 26 Dec:** slowest-client delay p50 **95.7 ms**, p95 **101.9 ms**, max **106.0 ms**. No missing, duplicate or out-of-order balls. The 5 reconnected clients replayed in **198.8 ms**.
 
-**Earlier runs, 50 clients, 23 Dec (ms):**
+**Earlier runs, same setup:** on 25 Dec (after commit `83b8fdf`) p50 88.9 ms, p95 108.3 ms, max 132.7 ms, replay 201.4 ms. On 23 Dec (ms):
 
 | Run | p50 | p95 | max | Missing, duplicate or out-of-order seqs |
 |---|---|---|---|---|
@@ -136,12 +136,12 @@ Checked against the code. "Done" means the code implements it and there is a tes
 |---|---|---|---|
 | M1 | Auth and roles | Done | Signup (always `fan`), login, JWT with 12 h default expiry, bcrypt cost 10, `requireRole('admin')` on simulate. Login limited to 10/min per IP. Tests cover 401, 403, 400, 409 and the login limit. |
 | M2 | Live feed, seq, scoreboard, restart-safe | Done | `server/sim.js` and `server/score.js`. One transaction per ball. Each ball is drawn from a hash of `cycle:next_seq`, so a restart resumes exactly. |
-| M3 | Fan-out within 1 s, replay in order, no duplicates | Done | `server/hub.js`: subscribe, buffer, replay, dedupe, 15 s heartbeat. Tests cover reconnect, overlap, ordering and truncation. Live load test on 25 Dec: max 132.7 ms. One earlier run on 23 Dec had a delivery at 1118.3 ms (see above). |
+| M3 | Fan-out within 1 s, replay in order, no duplicates | Done | `server/hub.js`: subscribe, buffer, replay, dedupe, 15 s heartbeat. Tests cover reconnect, overlap, ordering and truncation. Live load test on 26 Dec: max 106.0 ms. One earlier run on 23 Dec had a delivery at 1118.3 ms (see above). |
 | M4 | Predictions, lock, idempotent scoring, leaderboard | Done | Lock check in a transaction plus a unique key. Scored inside the ball's own transaction. `over_scored` and `leaderboard` are broadcast after commit. |
 | M5 | Chat, 5 per 10 s, moderation 422 | Done | Rate limit keyed on user and match. Blocklist (English and Hindi, including Devanagari) first, then optional LLM classification. |
 | M6a | AI commentary | **PARTIAL** | Every ball gets a line, written off the live path. It is AI-written (labelled "AI" in the feed) when the free providers respond with a line that passes the checks, otherwise a template. Measured live: AI lines on 49 of 156 balls on 24 Dec and 90 of 127 on 25 Dec. |
 | M6 | Grounded Ask with refusal | Done | Fourteen Ask intents, asked in English, Roman-letter Hinglish or a few Telugu phrases. A fixed keyword and synonym matcher runs first; otherwise the LLM may only name one of the fourteen or `NONE`. Anything else is refused. |
-| M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. A real screen-reader pass is not recorded (TODO). |
+| M7 | Responsive UI, loading/empty/error states, keyboard and screen reader | Done in code | Mobile-first. Loading, empty and error states exist on the home list, match screen, feed, predictions, leaderboard, chat and Ask. ARIA tabs, a polite announcer for wickets, fours, sixes, over ends and results, `role="log"` chat. Axe contrast and accessibility checks passed at 360px during the redesign verification. The home list refreshes every 10 s and the announcer joins lines that arrive within 1 s (both covered by client tests). **Not tested with a real screen reader.** |
 | G1 | Redis pub/sub | Not done | No Redis in the code or dependencies. |
 | G2 | Innings summary | Not done | No such endpoint or screen. `GET /state` has per-innings scores for the match header, but that is not an innings summary. |
 | Bonus | Voice "Ask the match" | Done in code | Mic button on the Ask tab, `en-IN`, answer read aloud (not on iOS) with a stop button. Tested with a mocked speech API. A first iPhone test found repeat questions failing; the fix is not yet retested on a device. See [Voice Ask](#voice-ask). |
@@ -151,12 +151,12 @@ Checked against the code. "Done" means the code implements it and there is a tes
 These were checked by the author outside the repo and are recorded here as reported:
 
 - GitHub Actions CI passed on commit `48fd379`.
-- Gitleaks 8.24.3 scanned all 20 commits through `48fd379` and found zero leaks.
+- Gitleaks v8.30.1 scanned all 45 commits and found no leaks.
 - On 23 Dec 2026, the live site passed the signed-out check in an incognito window and the demo fan login worked.
 - The live health endpoint returned `{"status":"ok"}`.
 - Axe accessibility and contrast checks passed at 360px width during the redesign verification.
 
-TODO — Verify uptime and test with a real screen reader.
+Not verified: long-run uptime of the live site, and behaviour with a real screen reader (see Known limitations).
 
 ## Known limitations
 
@@ -171,6 +171,8 @@ TODO — Verify uptime and test with a real screen reader.
 - **Auth token in `localStorage`** (key `krikbuzz.auth`), as the SPEC requires.
 - **CI lint is a syntax check** (`node --check`), not a style linter.
 - **Load test scope.** 50 WebSocket clients and 20 admin-triggered balls. It does not test REST traffic, chat or predictions under load. The timing includes the HTTP round trip, so it is not pure broadcast latency.
+- **No screen reader testing.** The announcer, ARIA tabs and `role="log"` chat are covered by Testing Library and axe checks only. Real NVDA, JAWS or VoiceOver behaviour is unknown.
+- **Home list is polled.** It refetches `/api/matches` every 10 s while open, so a card can lag the match centre by up to that long. There is no push for the list.
 - **Replay above 1000 missed balls** closes the socket after `replay_truncated`. The client then pages through REST and reconnects.
 
 ## AI usage log

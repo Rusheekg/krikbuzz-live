@@ -1,6 +1,6 @@
 # Render deployment (second site, Supabase database)
 
-This is a second deployment. Railway keeps working unchanged: every new variable below is optional and, when unset, the code behaves as before. Nothing here has been deployed or tested on Render or Supabase yet. It is a prepared plan plus code changes covered by local tests.
+**Status: Render with Supabase was deployed once as a trial on 26 Dec and then suspended. Railway is the live site.** Railway keeps working unchanged: every new variable below is optional and, when unset, the code behaves as before. What the trial did or did not confirm is not recorded here, so treat every item below marked untested as untested.
 
 **Two deployments must never share one database.** Each runs its own simulator. Give Render its own Supabase project and keep Railway's PostgreSQL.
 
@@ -66,4 +66,3 @@ Values for the first four rows are fixed settings, not secrets. Everything else 
 - **Deploy overlap.** Render starts the new instance before stopping the old one, so two simulators briefly run together. Ball writes lock the match row, so I expect no corruption, but I did not test overlap and a few balls may arrive close together.
 - **Supabase free limits.** The session pooler allows a small number of clients. The pool cap of 5 is meant to keep two instances inside it. A paused or sleeping Supabase project (free projects pause after inactivity) will fail the start command until it is resumed.
 - **Shared repository.** A push to `main` redeploys both sites if both auto-deploy. Turn off Render's auto-deploy if you want to control it.
-- **README live link** still names Railway only.

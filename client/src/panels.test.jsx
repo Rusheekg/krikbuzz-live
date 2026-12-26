@@ -472,6 +472,10 @@ describe('Announcer', () => {
   const match = { batting_team_id: 'a', bowling_team_id: 'b', batting_team: 'Lions', bowling_team: 'Tigers' };
   const ball = extra => ({ type: 'ball', bowler: 'Zev', batter: 'Arin', batter_runs: 1, is_wicket: false, ...extra });
 
+  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }));
+  afterEach(() => vi.useRealTimers());
+  const later = ms => vi.setSystemTime(Date.now() + ms);
+
   it('announces wickets, fours, sixes, over ends and results only, never history', () => {
     const bus = createBus();
     render(<Announcer bus={bus} match={match} />);
@@ -483,14 +487,30 @@ describe('Announcer', () => {
     expect(spoken(region)).toBe('');
     act(() => bus.emit(ball({ batter_runs: 4 }), { live: true }));
     expect(spoken(region)).toBe('Four. Zev to Arin.');
+    later(5000);
     act(() => bus.emit(ball({ is_wicket: true }), { live: true }));
     expect(spoken(region)).toMatch(/^Wicket\./);
+    later(5000);
     act(() => bus.emit(ball({ batter_runs: 6 }), { live: true }));
     expect(spoken(region)).toMatch(/^Six\./);
+    later(5000);
     act(() => bus.emit({ type: 'over_scored', over_no: 3, runs: 9 }, { live: true }));
     expect(spoken(region)).toBe('Over 3 complete. 9 runs.');
+    later(5000);
     act(() => bus.emit({ type: 'match_end', winner: 'a', result: 'won by 5 runs' }, { live: true }));
     expect(spoken(region)).toBe('Match over: Lions won by 5 runs.');
+  });
+
+  it('keeps a last-ball wicket when the over end follows at once, then drops it later', () => {
+    const bus = createBus();
+    render(<Announcer bus={bus} match={match} />);
+    const region = screen.getByTestId('announcer');
+    act(() => bus.emit(ball({ is_wicket: true }), { live: true }));
+    act(() => bus.emit({ type: 'over_scored', over_no: 3, runs: 9 }, { live: true }));
+    expect(spoken(region)).toBe('Wicket. Zev to Arin. Over 3 complete. 9 runs.');
+    later(5000);
+    act(() => bus.emit(ball({ batter_runs: 4 }), { live: true }));
+    expect(spoken(region)).toBe('Four. Zev to Arin.');
   });
 });
 

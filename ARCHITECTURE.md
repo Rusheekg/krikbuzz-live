@@ -50,7 +50,7 @@ Request path summary:
 
 - **A ball:** timer or `POST /simulate` calls `tick()` in `server/sim.js`. The transaction locks the `matches` row, inserts the ball, updates the match, locks open predictions when an over starts, and scores the over if it just ended. Only after `COMMIT` does it broadcast `ball`, `over_scored`, `leaderboard` and `match_end`, and queue commentary.
 - **Commentary:** a worker builds a fact from the ball row, asks a model to rephrase it, checks the answer and writes exactly one line to `balls.commentary`. Then it broadcasts `commentary`.
-- **A fan:** loads the page, calls REST for the match list, balls, state, leaderboard, chat and prediction target, and opens one WebSocket.
+- **A fan:** loads the page, calls REST for the match list, balls, state, leaderboard, chat and prediction target, and opens one WebSocket. The home list has no socket: it refetches the match list every 10 s while open.
 
 `POST /api/matches/:id/simulate` (admin only) runs the same `tick()` as the timer with `manual: true`. It generates one delivery now, broadcasts it and returns it. The timer keeps running. In intermission it returns 409.
 
@@ -159,7 +159,7 @@ On 23 Dec, Gemma often returned 503 or timed out, so templates and Flash-Lite co
 
 ## What would break first at 100,000 fans
 
-**This is reasoning from reading the code. It has not been tested.** The only load test is 50 WebSocket clients (see the README).
+**This is reasoning from reading the code. It has not been tested.** The only load test is 50 WebSocket clients (see the README). Latest run, 26 Dec against Railway, 20 balls: slowest-client delay p50 95.7 ms, p95 101.9 ms, max 106.0 ms; 5 reconnected clients replayed in 198.8 ms; no missing, duplicate or out-of-order balls. Gitleaks v8.30.1 over 45 commits: no leaks. Screen-reader behaviour has not been tested.
 
 1. **Database reads from the client's `/state` refetch.** `useMatchState` calls `GET /state` after every `ball` message. At one ball per 2.8 s, 100,000 fans would send roughly 36,000 requests per second, each running a query with several sub-selects. The default `pg` pool holds 10 connections. I expect this to fail before the sockets do. Fix: send the batters and bowler in the `ball` message or cache `/state` for a few seconds per match.
 2. **Reconnect storm.** After a restart or deploy every fan reconnects at once and each connection runs `replay()`, a joined query with a sub-select, plus a match lookup. With 10 pooled connections these queue. Fixes: cache recent balls in memory, add jittered client backoff, cap connections.

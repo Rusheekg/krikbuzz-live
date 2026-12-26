@@ -3,6 +3,8 @@ import { fetchMatches } from './api.js';
 import { chaseOf, teamsInOrder } from './match.js';
 import { scoreboardFromMatch } from './feed.js';
 
+const REFRESH_MS = 10_000;
+
 function MatchCard({ m }) {
   const live = m.status === 'live';
   const s = scoreboardFromMatch(m);
@@ -52,6 +54,15 @@ export default function Home() {
       });
     return () => ctrl.abort();
   }, [tries]);
+
+  // Cards must follow the match centre. A failed refresh keeps the last good list.
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const timer = setInterval(() => {
+      fetchMatches(ctrl.signal).then(matches => setState(s => (s.status === 'ready' ? { status: 'ready', matches } : s)), () => {});
+    }, REFRESH_MS);
+    return () => { clearInterval(timer); ctrl.abort(); };
+  }, []);
 
   return (
     <section className="page" aria-labelledby="matches-heading">
