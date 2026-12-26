@@ -54,6 +54,26 @@ afterEach(() => {
   location.hash = '';
 });
 
+describe('Match screen offline', () => {
+  it('reloads offline with the last scorecard, labelled, with no live socket', async () => {
+    localStorage.clear();
+    const first = render(<App />);
+    await screen.findByRole('rowheader', { name: /Arin Vale, on strike/ });
+    first.unmount();
+    FakeSocket.all = [];
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('offline')));
+    render(<App />);
+    expect(await screen.findByText(/Offline, last updated .*Scores are not live/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Lions v Tigers' })).toBeInTheDocument();
+    expect(screen.getByText('142/4')).toBeInTheDocument();
+    expect(screen.getByText(/Arin Vale\*/)).toBeInTheDocument();
+    expect(screen.getByText(/Zev Alder/)).toBeInTheDocument();
+    expect(screen.queryByText(/Live: updates/)).toBeNull();
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(Object.keys(localStorage).filter(k => /auth/.test(k))).toHaveLength(0);
+  });
+});
+
 describe('Match screen', () => {
   it('shows the hero: fixed team order, chase, batters, bowler', async () => {
     render(<App />);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchState } from './api.js';
 import { useBus } from './bus.js';
+import { saveState } from './offline.js';
 
 // Batters, bowler and innings scores from GET /state. Reloaded on start, on every
 // resync and after balls and results. Calls are coalesced: while one is in flight,
@@ -33,6 +34,7 @@ export function useMatchState(matchId, bus, resyncs) {
           const value = await fetchState(matchId);
           if (alive.current && value && value.latest_seq >= newest.current) {
             newest.current = value.latest_seq;
+            saveState(matchId, value);
             setState({ status: 'ready', value });
           }
           if (value && value.latest_seq < want.current && retries++ < 3) {

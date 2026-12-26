@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchMatches } from './api.js';
+import { loadScores, loadState, offlineLabel, saveScores } from './offline.js';
+import { scoreboardFromMatch } from './feed.js';
 import ScoreBar from './ScoreBar.jsx';
 import MatchHero from './MatchHero.jsx';
 import Tabs, { panelId, tabId } from './Tabs.jsx';
@@ -10,7 +12,7 @@ import Leaderboard from './Leaderboard.jsx';
 import Chat from './Chat.jsx';
 import Ask from './Ask.jsx';
 import { createBus, useBus } from './bus.js';
-import { heroModel, momentOf } from './match.js';
+import { heroModel, momentOf, teamsInOrder } from './match.js';
 import { useMatchStream } from './useMatchStream.js';
 import { useMatchState } from './useMatchState.js';
 
@@ -23,16 +25,21 @@ export default function MatchScreen({ matchId }) {
     setState({ status: 'loading', match: null });
     fetchMatches(ctrl.signal)
       .then(list => {
+        saveScores(list);
         const match = list.find(m => m.id === matchId);
         setState(match ? { status: 'ready', match } : { status: 'missing', match: null });
       })
       .catch(error => {
-        if (error.name !== 'AbortError') setState({ status: 'error', match: null });
+        if (error.name === 'AbortError') return;
+        const saved = loadScores();
+        const match = saved?.matches.find(m => m.id === matchId);
+        setState(match ? { status: 'offline', match, at: saved.at } : { status: 'error', match: null });
       });
     return () => ctrl.abort();
   }, [matchId, tries]);
 
   if (state.status === 'ready') return <LiveMatch key={matchId} match={state.match} />;
+  if (state.status === 'offline') return <OfflineMatch match={state.match} at={state.at} onRetry={() => setTries(t => t + 1)} />;
   return (
     <section className="page" aria-labelledby="match-state-heading">
       <nav className="crumbs" aria-label="Breadcrumb"><a href="#/">All matches</a></nav>
@@ -56,6 +63,33 @@ export default function MatchScreen({ matchId }) {
           <a className="btn btn-primary" href="#/">See live matches</a>
         </div>
       )}
+    </section>
+  );
+}
+
+// No socket, no polling: the last public score this device saw, labelled as old.
+function OfflineMatch({ match, at, onRetry }) {
+  const saved = loadState(match.id);
+  const sc = scoreboardFromMatch(match);
+  const d = saved?.state;
+  const [a, b] = teamsInOrder(match);
+  return (
+    <section className="page" aria-labelledby="offline-heading">
+      <nav className="crumbs" aria-label="Breadcrumb"><a href="#/">All matches</a></nav>
+      <div className="state-card" role="status">
+        <h1 id="offline-heading" className="state-title">{a.name} v {b.name}</h1>
+        <p>{offlineLabel(saved ? Math.min(at, saved.at) : at)}. Scores are not live.</p>
+        <button type="button" className="btn btn-primary" onClick={onRetry}>Try again</button>
+      </div>
+      <p className="eyebrow">Innings {match.innings}</p>
+      <p><span className="num team-runs">{sc.runs}/{sc.wickets}</span> <span className="num team-overs">({sc.overs}<span className="sr-only"> overs</span>)</span></p>
+      {sc.target != null && <p>Target <span className="num">{sc.target}</span></p>}
+      {d?.batters?.length > 0 && (
+        <ul aria-label="Batters">
+          {d.batters.map(b => <li key={b.name}>{b.name}{b.on_strike ? '*' : ''} <span className="num">{b.runs} ({b.balls})</span></li>)}
+        </ul>
+      )}
+      {d?.bowler && <p>Bowler: {d.bowler.name} <span className="num">{d.bowler.overs}-{d.bowler.runs}-{d.bowler.wickets}</span></p>}
     </section>
   );
 }

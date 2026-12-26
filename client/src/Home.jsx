@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { fetchMatches } from './api.js';
 import { chaseOf, teamsInOrder } from './match.js';
 import { scoreboardFromMatch } from './feed.js';
+import { loadScores, offlineLabel, saveScores } from './offline.js';
 
 const REFRESH_MS = 10_000;
 
-function MatchCard({ m }) {
+function MatchCard({ m, offline }) {
   const live = m.status === 'live';
   const s = scoreboardFromMatch(m);
   const chase = live ? chaseOf(s) : null;
@@ -18,7 +19,7 @@ function MatchCard({ m }) {
   return (
     <a className="match-card" href={`#/match/${encodeURIComponent(m.id)}`}>
       <span className="match-card-top">
-        <span className={`pill pill-${live ? 'live' : 'result'}`}><span className="pill-dot" aria-hidden="true" />{live ? 'Live' : 'Break'}</span>
+        <span className={`pill pill-${live && !offline ? 'live' : 'result'}`}><span className="pill-dot" aria-hidden="true" />{offline ? 'Offline' : live ? 'Live' : 'Break'}</span>
         <span className="eyebrow">Match {m.cycle} · T20 · {live ? `Innings ${m.innings}` : 'Next match soon'}</span>
       </span>
       <span className="match-card-title">{teams[0].name} v {teams[1].name}</span>
@@ -48,9 +49,11 @@ export default function Home() {
     const ctrl = new AbortController();
     setState({ status: 'loading', matches: [] });
     fetchMatches(ctrl.signal)
-      .then(matches => setState({ status: 'ready', matches }))
+      .then(matches => { saveScores(matches); setState({ status: 'ready', matches, at: Date.now() }); })
       .catch(error => {
-        if (error.name !== 'AbortError') setState({ status: 'error', matches: [] });
+        if (error.name === 'AbortError') return;
+        const saved = loadScores();
+        setState(saved ? { status: 'ready', matches: saved.matches, offlineAt: saved.at } : { status: 'error', matches: [] });
       });
     return () => ctrl.abort();
   }, [tries]);
@@ -59,7 +62,11 @@ export default function Home() {
   useEffect(() => {
     const ctrl = new AbortController();
     const timer = setInterval(() => {
-      fetchMatches(ctrl.signal).then(matches => setState(s => (s.status === 'ready' ? { status: 'ready', matches } : s)), () => {});
+      fetchMatches(ctrl.signal).then(
+        matches => { saveScores(matches); setState(s => (s.status === 'ready' ? { status: 'ready', matches, at: Date.now() } : s)); },
+        // Offline: keep the last list but label it, with the time it was last fresh.
+        error => { if (error.name !== 'AbortError') setState(s => (s.status === 'ready' && !s.offlineAt ? { ...s, offlineAt: s.at } : s)); },
+      );
     }, REFRESH_MS);
     return () => { clearInterval(timer); ctrl.abort(); };
   }, []);
@@ -91,9 +98,15 @@ export default function Home() {
           <button type="button" className="btn" onClick={() => setTries(t => t + 1)}>Refresh</button>
         </div>
       )}
+      {state.offlineAt && (
+        <p className="state-card" role="status">
+          {offlineLabel(state.offlineAt)}. Scores are not live.{' '}
+          <button type="button" className="btn" onClick={() => setTries(t => t + 1)}>Try again</button>
+        </p>
+      )}
       {state.status === 'ready' && state.matches.length > 0 && (
         <ul className="cards">
-          {state.matches.map(m => <li key={m.id}><MatchCard m={m} /></li>)}
+          {state.matches.map(m => <li key={m.id}><MatchCard m={m} offline={Boolean(state.offlineAt)} /></li>)}
         </ul>
       )}
     </section>

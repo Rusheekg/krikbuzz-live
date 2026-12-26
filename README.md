@@ -83,6 +83,10 @@ Browser limits:
 - Recognition can mishear names. The heard text is shown in the box so it can be corrected and resent.
 - Screen reader users may hear the answer twice: once announced, once read aloud.
 
+### Offline scorecard (PWA)
+
+The client is an installable app (`manifest.webmanifest`, icons, `public/sw.js`). The service worker caches only the app shell: the page (network first, so a deploy shows on the next open) and hashed `/assets/*`. It ignores `/api`, `/ws`, other origins and non-GET requests, so auth, chat, Ask and predictions are never cached. The Home screen saves the last public `/api/matches` reply in `localStorage` (`krikbuzz.lastScores`); when a load or refresh fails it shows that list with "Offline, last updated <time>" and an Offline pill instead of Live. The next good refresh clears the label. Live streaming and reconnect replay are unchanged. The match centre does the same: it saves the last `/state` per match (`krikbuzz.lastState.<id>`) and, if a reload fails offline, shows score, overs, target, batters and bowler with the same label, with no socket or polling. Limit: only matches seen before on this device, and no feed, chat, predictions or Ask offline.
+
 ### Simulate endpoint
 
 `POST /api/matches/:id/simulate` (admin only) generates one delivery immediately through the same transaction the background simulator uses, broadcasts it and returns it. The background simulator keeps running. During the 20-second intermission it returns 409 `{"error":"intermission"}`.
