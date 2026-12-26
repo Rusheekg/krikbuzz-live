@@ -42,7 +42,7 @@ async function up(name) {
 }
 
 const states = [await up('A'), await up('B')];
-const since = Number(states[0].latest_seq ?? states[0].next_seq - 1 ?? 0);
+const since = Number(states[0].state.latest_seq);
 const clients = Object.fromEntries(Object.keys(ports).map(name => [name, { balls: [], chats: [] }]));
 await Promise.all(Object.entries(clients).map(([name, client]) => new Promise(resolve => {
   const socket = new WebSocket(`ws://127.0.0.1:${ports[name]}/ws?matchId=demo&since=${since}`);
@@ -52,6 +52,7 @@ await Promise.all(Object.entries(clients).map(([name, client]) => new Promise(re
     if (event.type === 'chat') client.chats.push(event.text);
   });
   socket.on('error', () => fail(`socket ${name}`));
+  socket.on('close', (code, why) => console.log('socket', name, 'closed', code, String(why)));
   socket.on('open', resolve);
 })));
 
