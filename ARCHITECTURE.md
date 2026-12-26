@@ -138,6 +138,7 @@ What this does not prove: it checks names, numbers, order and vocabulary, not me
 | Flash-Lite (shared with Ask and moderation) | up to 12, ordinary commentary at most 8 | up to 450 | `LLM_SECONDARY_RPM`, `LLM_SECONDARY_DAILY_BUDGET`, `LLM_SECONDARY_RESERVED` |
 
 - The settings can lower these caps but not raise them. A missing or non-positive RPM or budget disables the model.
+- If no WebSocket client is connected to a match, its commentary uses the template and makes no model call or `ai_usage` reservation; this is checked again just before reserving. Flash-Lite commentary is also limited to `LLM_SECONDARY_COMMENTARY_RPM` (default 2) calls per rolling minute, with one slot kept for wickets, fours and sixes, so Ask and moderation keep quota.
 - With `LLM_SECONDARY_RESERVED=100` and a budget of 450, commentary stops once Flash-Lite has 350 calls that day. The last quarter of that allowance (88) is kept for wickets, fours and sixes, so ordinary commentary stops at 262.
 - Every request sent counts, including failures and timeouts. It is counted in `ai_usage` before it is sent. A limit never causes a wait: the ball moves on to the next option.
 - **Breaker:** one per model. Five consecutive failed requests (timeout, HTTP error or unusable response) open it for 30 s, then one trial request is allowed. A line rejected by the grounding checks does not count. An HTTP 429 pauses only that model for `Retry-After`, default 60 s.

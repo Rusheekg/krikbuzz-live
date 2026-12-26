@@ -20,7 +20,7 @@ function retryAfter(response) {
   return Number.isFinite(date) ? Math.max(0, date - Date.now()) : minute;
 }
 
-function modelGate(model, rpm, budget, reserved = 0, ordinaryRpm) {
+function modelGate(model, rpm, budget, reserved = 0, ordinaryRpm, commentaryRpm) {
   const starts = [];
   let failures = 0;
   let openUntil = 0;
@@ -34,7 +34,12 @@ function modelGate(model, rpm, budget, reserved = 0, ordinaryRpm) {
     if (now < openUntil) return 'breaker_open';
     while (starts.length && starts[0].time <= now - minute) starts.shift();
     if (!Number.isSafeInteger(rpm) || starts.length >= rpm) return 'rpm';
-    if (commentary && !priority && ordinaryRpm !== undefined &&
+    if (commentary && commentaryRpm !== undefined) {
+      if (!Number.isSafeInteger(commentaryRpm) || starts.filter(start => start.commentary).length >= commentaryRpm) return 'rpm';
+      // Leave the last commentary slot for wickets and boundaries.
+      const ordinaryCap = Math.min(ordinaryRpm, commentaryRpm - 1);
+      if (!priority && starts.filter(start => start.ordinary).length >= ordinaryCap) return 'rpm';
+    } else if (commentary && !priority && ordinaryRpm !== undefined &&
         starts.filter(start => start.ordinary).length >= ordinaryRpm) return 'rpm';
   }
 
@@ -58,7 +63,7 @@ function modelGate(model, rpm, budget, reserved = 0, ordinaryRpm) {
       return denied;
     }
     probing = openUntil !== 0;
-    starts.push({ time: Date.now(), ordinary: commentary && !priority });
+    starts.push({ time: Date.now(), ordinary: commentary && !priority, commentary });
     return { probe: probing };
   }
 
@@ -99,7 +104,7 @@ export function createLLM(env = process.env, request = fetch) {
   const flashRpm = Math.min(12, Number(env.LLM_SECONDARY_RPM));
   const secondary = modelGate(env.LLM_SECONDARY_MODEL ?? 'gemini-3.5-flash-lite',
     flashRpm, Math.min(450, Number(env.LLM_SECONDARY_DAILY_BUDGET)),
-    Number(env.LLM_SECONDARY_RESERVED), 8);
+    Number(env.LLM_SECONDARY_RESERVED), 8, Number(env.LLM_SECONDARY_COMMENTARY_RPM ?? 2));
 
   return async function generate(kind, instruction, data, {
     route = 'primary', skipReason = () => null, priority = true, onMiss, expires = Infinity,

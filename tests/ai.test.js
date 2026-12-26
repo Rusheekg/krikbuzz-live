@@ -11,6 +11,7 @@ const env = {
   LLM_PROVIDER: 'google', LLM_API_KEY: 'dummy', LLM_MODEL: 'gemma-4-26b-a4b-it',
   LLM_SECONDARY_MODEL: 'gemini-3.5-flash-lite', LLM_RPM: '20', LLM_SECONDARY_RPM: '10',
   LLM_SECONDARY_DAILY_BUDGET: '450', LLM_SECONDARY_RESERVED: '100',
+  LLM_SECONDARY_COMMENTARY_RPM: '12',
   LLM_DAILY_BUDGET_REQUESTS: '1000', LLM_TIMEOUT_MS: '1000',
 };
 const ball = {
@@ -523,4 +524,30 @@ it('stops at the UTC daily ceilings even with oversized configured budgets', asy
   expect(await comment(llm)).toEqual([template(ball), 'template']);
   expect(await llm('ask')).toBeNull();
   expect(request).not.toHaveBeenCalled();
+});
+
+it('makes no LLM call and no reservation without a viewer, and calls with one', async () => {
+  const request = vi.fn(() => response());
+  const llm = createLLM(env, request);
+  expect(await comment(llm, { ...ball }, () => false)).toEqual([template(ball), 'template']);
+  expect(request).not.toHaveBeenCalled();
+  expect(await usage()).toEqual({});
+  expect(await comment(llm, { ...ball }, () => true)).toEqual([good, 'llm', env.LLM_MODEL]);
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+it('limits Flash-Lite commentary to 2 a minute, keeping the last slot for priority balls', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  const request = vi.fn(() => response());
+  const llm = createLLM({ ...env, LLM_SECONDARY_COMMENTARY_RPM: undefined }, request);
+  const ordinary = () => llm('commentary', '', '', { ...fallback, priority: false });
+  const priority = () => llm('commentary', '', '', fallback);
+  expect(await ordinary()).toMatchObject({ text: good });
+  expect(await ordinary()).toBeNull();
+  expect(await priority()).toMatchObject({ text: good });
+  expect(await priority()).toBeNull();
+  expect((await llm('ask')).text).toBe(good);
+  now.mockReturnValue(61000);
+  expect(await priority()).toMatchObject({ text: good });
+  expect(request).toHaveBeenCalledTimes(4);
 });

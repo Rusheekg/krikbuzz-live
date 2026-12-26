@@ -54,13 +54,14 @@ With `LLM_PROVIDER=none` everything still works: commentary uses templates, Ask 
 
 The simulator schedules each ball from the previous tick's start. If a tick takes 2.8 seconds or longer, it waits a full interval before starting another. Ticks never overlap or catch up in bursts. The 20-second intermission is unchanged.
 
-After broadcast, four workers process commentary independently of the feed. A connected room gets one attempt with Gemma 26B per fresh ball. A failure, timeout, invalid line, quota limit or open breaker sends that ball directly to 31B. Neither model retries a 503. If both Gemmas miss, any fresh ball can try Flash-Lite once. Empty rooms, overflow beyond 200 waiting balls, stale jobs and unusable responses get templates. Results expire ten seconds after the ball. The share of AI-written lines varies and can fall very low when free provider limits are used up or providers fail.
+After broadcast, four workers process commentary independently of the feed. A connected room gets one attempt with Gemma 26B per fresh ball. A failure, timeout, invalid line, quota limit or open breaker sends that ball directly to 31B. Neither model retries a 503. If both Gemmas miss, any fresh ball can try Flash-Lite once. A match with no connected viewer never calls a model or reserves quota: it gets the template at once, so the 500-a-day Flash-Lite allowance is spent only while fans are watching. Flash-Lite commentary is capped at 2 calls a minute. Empty rooms, overflow beyond 200 waiting balls, stale jobs and unusable responses get templates. Results expire ten seconds after the ball. The share of AI-written lines varies and can fall very low when free provider limits are used up or providers fail.
 
 | Setting | Example | Effect |
 |---|---:|---|
 | `LLM_RPM` | 24 | Separate rolling 60-second limits for 26B and 31B, capped at 24 each |
 | `LLM_DAILY_BUDGET_REQUESTS` | 10000 | Separate UTC daily budgets, capped at 10,000 per Gemma model |
 | `LLM_SECONDARY_RPM` | 12 | Shared rolling 60-second limit, capped at 12. Ordinary commentary can use at most 8 |
+| `LLM_SECONDARY_COMMENTARY_RPM` | 2 | Flash-Lite commentary calls per rolling minute. One slot is kept for wickets, fours and sixes, so Ask and moderation keep the rest of the quota |
 | `LLM_SECONDARY_DAILY_BUDGET` | 450 | Flash-Lite UTC daily budget, capped at 450 |
 | `LLM_SECONDARY_RESERVED` | 100 | Final Flash-Lite calls reserved for Ask and moderation |
 | `LLM_TIMEOUT_MS` | 4000 | Per request for commentary and Ask. Defaults to 2000. Ask refuses if classification takes over 4000 ms (the request timeout can end it sooner), returns its SQL answer if phrasing does, and moderation has a separate 2000 ms limit |
