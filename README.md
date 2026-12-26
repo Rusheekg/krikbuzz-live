@@ -64,11 +64,7 @@ After broadcast, four workers process commentary independently of the feed. A co
 | `LLM_SECONDARY_COMMENTARY_RPM` | 2 | Flash-Lite commentary calls per rolling minute. One slot is kept for wickets, fours and sixes, so Ask and moderation keep the rest of the quota |
 | `LLM_SECONDARY_DAILY_BUDGET` | 450 | Flash-Lite UTC daily budget, capped at 450 |
 | `LLM_SECONDARY_RESERVED` | 100 | Final Flash-Lite calls reserved for Ask and moderation |
-| `NVIDIA_API_KEY` | empty | Optional. Turns on NVIDIA NIM as the first commentary provider (see below). Empty means commentary works exactly as before |
-| `NVIDIA_MODEL` | `meta/llama-3.1-8b-instruct` | NVIDIA model id. The default is a small, fast model on the free catalog when this was set up; NVIDIA retires models often, so check build.nvidia.com and change it if calls return 404 or 410 |
 | `LLM_TIMEOUT_MS` | 4000 | Per request for commentary and Ask. Defaults to 2000. Ask refuses if classification takes over 4000 ms (the request timeout can end it sooner), returns its SQL answer if phrasing does, and moderation has a separate 2000 ms limit |
-
-**NVIDIA NIM (optional).** With `NVIDIA_API_KEY` set, each fresh ball in a watched room first tries NVIDIA's OpenAI-compatible endpoint (`https://integrate.api.nvidia.com/v1`). It sends only the ball fact, asks for one short line (48 token cap), waits at most 2000 ms and runs the same grounding checks. It makes at most 25 requests a minute (NVIDIA allows 30) and uses no daily Gemini budget. A 429 (paused for `Retry-After`, default 60 s), 5xx, timeout or rejected line moves on to Gemma 26B, Gemma 31B, Flash-Lite and then the template. Empty rooms make no call. The key is sent only in the `Authorization` header and never logged.
 
 Every outgoing attempt counts, including failures and timeouts. Limits never cause a wait. Wickets, fours, sixes, Ask and moderation share the 12-attempt limit without using the eight ordinary slots. Of 450 daily calls, 100 are reserved for Ask and moderation. Ordinary commentary stops at 262 total calls, leaving the last 88 commentary calls for wickets, fours and sixes. Five consecutive failures open that model's breaker for 30 seconds before a single trial. A 429 pauses that model for `Retry-After` or 60 seconds by default.
 
