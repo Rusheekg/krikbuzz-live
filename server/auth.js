@@ -38,7 +38,7 @@ export function requireRole(role) {
 }
 
 export function authRoutes(app) {
-  app.post('/api/auth/signup', validate(signup), handle(async (req, res) => {
+  app.post('/api/auth/signup', limit({ limit: 20 }), validate(signup), handle(async (req, res) => {
     const { name, email, password } = req.body;
     const { rows: [user] } = await pool.query(`
       INSERT INTO users (id, email, name, password_hash, role, created_at)

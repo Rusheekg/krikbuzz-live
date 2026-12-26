@@ -62,10 +62,10 @@ After broadcast, four workers process commentary independently of the feed. A co
 | `LLM_RPM` | 24 | Separate rolling 60-second limits for 26B and 31B, capped at 24 each |
 | `LLM_DAILY_BUDGET_REQUESTS` | 10000 | Separate UTC daily budgets, capped at 10,000 per Gemma model |
 | `LLM_SECONDARY_RPM` | 12 | Shared rolling 60-second limit, capped at 12. Ordinary commentary can use at most 8 |
-| `LLM_SECONDARY_COMMENTARY_RPM` | 2 | Flash-Lite commentary calls per rolling minute. One slot is kept for wickets, fours and sixes, so Ask and moderation keep the rest of the quota |
+| `LLM_SECONDARY_COMMENTARY_RPM` | 2 | Flash-Lite commentary calls per rolling minute (the default is 2; the live site sets 6). One slot is kept for wickets, fours and sixes, so Ask and moderation keep the rest of the quota |
 | `LLM_SECONDARY_DAILY_BUDGET` | 450 | Flash-Lite UTC daily budget, capped at 450 |
 | `LLM_SECONDARY_RESERVED` | 100 | Final Flash-Lite calls reserved for Ask and moderation |
-| `LLM_TIMEOUT_MS` | 4000 | Per request for commentary and Ask. Defaults to 2000. Ask refuses if classification takes over 4000 ms (the request timeout can end it sooner), returns its SQL answer if phrasing does, and moderation has a separate 2000 ms limit |
+| `LLM_TIMEOUT_MS` | 4000 | Per request for commentary and Ask. Defaults to 2000 in code; the live site sets 6000. Ask refuses if classification takes over 4000 ms (the request timeout can end it sooner), returns its SQL answer if phrasing does, and moderation has a separate 2000 ms limit |
 
 Every outgoing attempt counts, including failures and timeouts. Limits never cause a wait. Wickets, fours, sixes, Ask and moderation share the 12-attempt limit without using the eight ordinary slots. Of 450 daily calls, 100 are reserved for Ask and moderation. Ordinary commentary stops at 262 total calls, leaving the last 88 commentary calls for wickets, fours and sixes. Five consecutive failures open that model's breaker for 30 seconds before a single trial. A 429 pauses that model for `Retry-After` or 60 seconds by default.
 
@@ -107,7 +107,7 @@ npm run build             # client production build
 
 The server suite creates a throwaway schema (`db_test_<uuid>`) in the database from `DATABASE_URL` and drops it afterwards, so it does not touch the demo match. Vitest forces `LLM_PROVIDER=none` for these tests. CI (`.github/workflows/ci.yml`) runs on every push with PostgreSQL 16: a `node --check` syntax pass over every `.js` file, both test suites and the client build.
 
-Run on 26 Dec 2026 (LLM provider mocked or off, speech API mocked, no real LLM calls): **279 server tests (12 files) and 97 client tests (12 files) passed, and the client build passed.**
+Run on 26 Dec 2026 (LLM provider mocked or off, speech API mocked, no real LLM calls): **282 server tests (13 files) and 99 client tests (13 files) passed, and the client build passed.**
 
 ### Load test
 
@@ -144,7 +144,7 @@ Checked against the code. "Done" means the code implements it and there is a tes
 
 | Req | Requirement | Status | Notes |
 |---|---|---|---|
-| M1 | Auth and roles | Done | Signup (always `fan`), login, JWT with 12 h default expiry, bcrypt cost 10, `requireRole('admin')` on simulate. Login limited to 10/min per IP. Tests cover 401, 403, 400, 409 and the login limit. |
+| M1 | Auth and roles | Done | Signup (always `fan`), login, JWT with 12 h default expiry, bcrypt cost 10, `requireRole('admin')` on simulate. Login limited to 10/min and signup to 20/min per IP. Tests cover 401, 403, 400, 409 and both limits. |
 | M2 | Live feed, seq, scoreboard, restart-safe | Done | `server/sim.js` and `server/score.js`. One transaction per ball. Each ball is drawn from a hash of `cycle:next_seq`, so a restart resumes exactly. |
 | M3 | Fan-out within 1 s, replay in order, no duplicates | Done | `server/hub.js`: subscribe, buffer, replay, dedupe, 15 s heartbeat. Tests cover reconnect, overlap, ordering and truncation. Live load test on 26 Dec: max 216.0 ms. One earlier run on 23 Dec had a delivery at 1118.3 ms (see above). |
 | M4 | Predictions, lock, idempotent scoring, leaderboard | Done | Lock check in a transaction plus a unique key. Scored inside the ball's own transaction. `over_scored` and `leaderboard` are broadcast after commit. |
@@ -177,7 +177,7 @@ Not verified: long-run uptime of the live site, and behaviour with a real screen
 - **AI availability.** At 2.8 seconds per ball, 10,000 attempts cover about 7 hours 47 minutes of continuous play per Gemma model. If both are unavailable, every fresh ball in a connected room can try Flash-Lite within its shared limits. Remaining balls get templates.
 - **Ask is narrow.** Only fourteen question types are supported: top scorer, top wicket taker, score, run rate, overs bowled, required run rate, last over runs, last over bowler, last wicket, wickets fallen, match status (who won or is winning, never who will win), leaderboard leader, who is batting and who is bowling. Natural English, Hinglish and a few Telugu wordings ("may I know the leaderboard", "score kya hai", "ippudu bowling evaru") are matched without AI; Devanagari Hindi and other wording go to Flash-Lite. A refusal lists what can be asked. Other wording is classified by Flash-Lite, so it is refused when the provider is off, failing, slow or out of quota; the server log then says why (`ask classification failed: <reason>`, never the question). Questions naming a player or asking for predictions, opinions, other overs or unsupported statistics are refused without the model. Classification can be wrong, and a classified question can use two calls from the shared quota.
 - **Moderation falls back to the blocklist.** If the LLM is off, slow or failing, only listed words are blocked.
-- **No password reset or email verification.** Signup has no rate limit of its own (login and Ask have one).
+- **No password reset or email verification.** Signup is limited to 20 per minute per IP, with no email check, so throwaway accounts are still possible.
 - **Auth token in `localStorage`** (key `krikbuzz.auth`), as the SPEC requires.
 - **CI lint is a syntax check** (`node --check`), not a style linter.
 - **Load test scope.** 50 WebSocket clients and 20 admin-triggered balls. It does not test REST traffic, chat or predictions under load. The timing includes the HTTP round trip, so it is not pure broadcast latency.

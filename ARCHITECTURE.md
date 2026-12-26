@@ -25,6 +25,7 @@ flowchart TB
   end
 
   DB[("PostgreSQL 16")]
+  Redis[("Redis pub/sub")]
   Google["Google Gemini API: Gemma 4 and Flash-Lite"]
 
   UI -->|"REST JSON, Bearer token"| API
@@ -47,9 +48,11 @@ flowchart TB
   Comm -->|"one line per ball"| DB
   Comm -->|"commentary message"| Hub
   Hub -->|"replay query"| DB
+  Hub <-.->|"optional (REDIS_URL), not enabled on the live site"| Redis
 ```
 
 Request path summary:
+- **Rate limits:** `limit()` in `server/http.js` is per process and per client IP: signup 20 a minute, login, Ask and push 10 a minute. Chat is 5 per 10 s per user. Responses are gzipped (`compression`). Files under `/assets` are sent with `public, max-age=31536000, immutable`; `index.html`, `sw.js` and the manifest use `no-cache` so a deploy shows on the next open.
 
 - **A ball:** timer or `POST /simulate` calls `tick()` in `server/sim.js`. The transaction locks the `matches` row, inserts the ball, updates the match, locks open predictions when an over starts, and scores the over if it just ended. Only after `COMMIT` does it broadcast `ball`, `over_scored`, `leaderboard` and `match_end`, and queue commentary.
 - **Innings summary:** `GET /api/matches/:id/summary` (`server/summary.js`) finds the latest finished innings (an earlier `(cycle, innings)`, or the current one at intermission), and computes score, top scorer, best bowler and biggest over in one SQL statement. The one-sentence score line is optionally reworded by Flash-Lite through `rephrase()` with a 1.5 s deadline; highlights are always template text. The result, including a template after an AI miss, is cached in memory per match, cycle and innings, so an innings makes at most one AI call (resets on restart). Nothing is stored in the database and no WebSocket message is sent; the client card refetches when the innings, cycle or status in `/state` changes.

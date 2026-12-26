@@ -83,6 +83,11 @@ it('forces fan signup, hashes passwords, issues expiring JWTs and rejects duplic
   await api.post('/api/auth/login').send({ ...credentials, password: 'Mistake123' }).expect(401);
 });
 
+it('limits signup to 20 a minute per IP', async () => {
+  for (let i = 0; i < 20; i++) await api.post('/api/auth/signup').send({ ...signup, email: 'bad' }).expect(400);
+  await api.post('/api/auth/signup').send({ ...signup, email: 'bad' }).expect(429);
+});
+
 it('rejects malformed signup and login data and limits login by IP', async () => {
   for (const invalid of [{ email: 'bad' }, { password: 'Ab1' }, { password: 'abcdefgh' },
     { password: '12345678' }, { name: ' ' }]) {

@@ -33,7 +33,7 @@ A real-time cricket match centre with AI.
 | Runtime | Node.js >=22.12.0 | CI uses Node 22 |
 | Database | PostgreSQL 16 | Native Windows installation locally, Railway in production |
 | Local DB | Windows PostgreSQL service | See section 12 |
-| Backend libs | express, ws, pg, bcryptjs, jsonwebtoken, zod, helmet, cors, express-rate-limit | |
+| Backend libs | express, ws, pg, bcryptjs, jsonwebtoken, zod, helmet, cors, express-rate-limit, compression | |
 | Frontend | React + Vite, plain CSS | Mobile-first |
 | Tests | Vitest + supertest (backend), Vitest + Testing Library (frontend) | |
 | Load test | Node script with `ws`, 50 clients | `scripts/loadtest.js`, no extra install |
@@ -283,7 +283,7 @@ Every route uses `zod` validation. Bad input returns 400 with `{"error":"..."}`.
 | Method | Path | Auth | Input | Success | Errors |
 |---|---|---|---|---|---|
 | GET | `/api/health` | none | | 200 `{"status":"ok"}` | |
-| POST | `/api/auth/signup` | none | `{email,password,name}` | 201 `{"token","user"}` | 400 invalid, 409 email taken |
+| POST | `/api/auth/signup` | none | `{email,password,name}` | 201 `{"token","user"}` | 400 invalid, 409 email taken, 429 rate limit |
 | POST | `/api/auth/login` | none | `{email,password}` | 200 `{"token","user"}` | 400 invalid, 401 bad credentials, 429 |
 | GET | `/api/matches` | none | | 200 `{"matches":[...]}` | |
 | GET | `/api/matches/:id/balls` | none | `?since=<seq>` (default 0), `limit` (max 500) | 200 `{"balls":[...],"next_since":N}` | 404 unknown match |
@@ -361,7 +361,7 @@ Ask refusal (200, `grounded:false`): `{"answer":"I can't answer that from the ma
 - JSON body limit 10 kb.
 - JWT expiry 12 h. Secret from env, never committed.
 - Passwords: minimum 8 characters with at least one letter and one digit. bcrypt cost 10.
-- Rate limits: login 10 per minute per IP, Ask 10 per minute per IP, chat 5 per 10 s per user.
+- Rate limits: login 10 per minute per IP, signup 20 per minute per IP, Ask 10 per minute per IP, chat 5 per 10 s per user.
 - `.gitignore` before the first commit. `.env.example` committed with dummy values.
 - Secret-history check (gitleaks) before submit.
 - CI runs install, lint, and tests on every push.

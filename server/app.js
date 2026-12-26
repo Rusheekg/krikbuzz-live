@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import helmet from 'helmet';
+import compression from 'compression';
 import cors from 'cors';
 import { configureProxy, origins } from './network.js';
 import { authRoutes, checkSecret } from './auth.js';
@@ -23,6 +24,7 @@ export function createApp({ isAbusive } = {}) {
   app.disable('x-powered-by');
   app.set('query parser', 'simple');
   app.use(helmet());
+  app.use(compression());
   app.use(cors({ origin: origins() }));
   app.use(express.json({ limit: '10kb' }));
 
@@ -43,8 +45,12 @@ export function createApp({ isAbusive } = {}) {
   // Unknown API paths stay JSON 404s; everything else is the single-page app.
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
   if (existsSync(dist)) {
-    app.use(express.static(dist));
-    app.get(/^\/(?!ws(?:\/|$))/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
+    // Hashed assets never change; everything else must be revalidated so a deploy shows at once.
+    app.use(express.static(dist, {
+      setHeaders: (res, file) => res.setHeader('Cache-Control', file.includes(path.sep + 'assets' + path.sep)
+        ? 'public, max-age=31536000, immutable' : 'no-cache'),
+    }));
+    app.get(/^\/(?!ws(?:\/|$))/, (_req, res) => res.set('Cache-Control', 'no-cache').sendFile(path.join(dist, 'index.html')));
   }
 
   app.use((err, _req, res, _next) => {
