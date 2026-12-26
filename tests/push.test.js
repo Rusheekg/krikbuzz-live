@@ -9,7 +9,7 @@ import { allowedEndpoint, notifyEvent, setSender } from '../server/push.js';
 const good = 'https://fcm.googleapis.com/fcm/send/abc';
 const body = endpoint => ({ endpoint, keys: { p256dh: 'p', auth: 'a' } });
 let api, fan, fanId, sent;
-const wicket = { ball: { is_wicket: true, batter: 'Arin Vale' }, scoreboard: { runs: 40, wickets: 3, overs: '5.2' }, result: null, inningsEnded: false };
+const wicket = { ball: { is_wicket: true, batter: 'Arin Vale', batting_team_id: 'ta' }, scoreboard: { runs: 40, wickets: 3, overs: '5.2' }, result: null, inningsEnded: false };
 const settle = () => new Promise(r => setTimeout(r, 50));
 
 beforeAll(async () => {
@@ -23,6 +23,7 @@ beforeEach(async () => {
   sent = [];
   setSender(async (s, payload) => { sent.push({ endpoint: s.endpoint, payload: JSON.parse(payload) }); });
   await pool.query('DELETE FROM push_subscriptions');
+  await pool.query("INSERT INTO teams (id, name) VALUES ('ta','Alpha XI'),('tb','Beta XI') ON CONFLICT DO NOTHING");
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -111,4 +112,27 @@ it('never makes the caller wait for a slow push service', async () => {
   const started = Date.now();
   notifyEvent('demo', wicket);
   expect(Date.now() - started).toBeLessThan(50);
+});
+
+it('names the team in every message', async () => {
+  enable();
+  await subscribe(good).expect(201);
+  const bodies = [];
+  const fire = async event => {
+    await pool.query("UPDATE push_subscriptions SET last_sent_at = NULL");
+    notifyEvent('demo', event);
+    await settle();
+    bodies.push(sent.at(-1).payload.body);
+  };
+  const done = { ball: { is_wicket: false, batting_team_id: 'tb' }, scoreboard: { runs: 195, wickets: 6, overs: '19.3' }, inningsEnded: true };
+  await fire(wicket);
+  await fire({ ...wicket, inningsEnded: true });
+  await fire({ ...done, result: { winner: 'tb', result: 'won by 4 wickets' } });
+  await fire({ ...done, result: { winner: null, result: 'tie' } });
+  expect(bodies).toEqual([
+    'Arin Vale is out. Alpha XI 40/3 (5.2)',
+    'Alpha XI 40/3 (5.2)',
+    'Beta XI won by 4 wickets. Beta XI 195/6 (19.3).',
+    'Match tied. Beta XI 195/6 (19.3).',
+  ]);
 });

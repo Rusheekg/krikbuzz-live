@@ -20,7 +20,7 @@ function NotifyButton({ loggedIn }) {
     >
       {status === 'busy' ? 'Turning on...' : on ? 'Notifications on' : status === 'blocked' ? 'Notifications blocked' : 'Notify me'}
     </button>
-    <span role="status" className="who-name">{error}</span>
+    <span role="status" className="notify-err">{error}</span>
     </>
   );
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchMatches } from './api.js';
 import { loadScores, loadState, offlineLabel, saveScores } from './offline.js';
-import { scoreboardFromMatch } from './feed.js';
+import { MatchCard } from './Home.jsx';
 import ScoreBar from './ScoreBar.jsx';
 import MatchHero from './MatchHero.jsx';
 import Tabs, { panelId, tabId } from './Tabs.jsx';
@@ -70,7 +70,6 @@ export default function MatchScreen({ matchId }) {
 // No socket, no polling: the last public score this device saw, labelled as old.
 function OfflineMatch({ match, at, onRetry }) {
   const saved = loadState(match.id);
-  const sc = scoreboardFromMatch(match);
   const d = saved?.state;
   const [a, b] = teamsInOrder(match);
   return (
@@ -81,15 +80,17 @@ function OfflineMatch({ match, at, onRetry }) {
         <p>{offlineLabel(saved ? Math.min(at, saved.at) : at)}. Scores are not live.</p>
         <button type="button" className="btn btn-primary" onClick={onRetry}>Try again</button>
       </div>
-      <p className="eyebrow">Innings {match.innings}</p>
-      <p><span className="num team-runs">{sc.runs}/{sc.wickets}</span> <span className="num team-overs">({sc.overs}<span className="sr-only"> overs</span>)</span></p>
-      {sc.target != null && <p>Target <span className="num">{sc.target}</span></p>}
-      {d?.batters?.length > 0 && (
-        <ul aria-label="Batters">
-          {d.batters.map(b => <li key={b.name}>{b.name}{b.on_strike ? '*' : ''} <span className="num">{b.runs} ({b.balls})</span></li>)}
-        </ul>
+      <MatchCard m={match} offline linked={false} />
+      {(d?.batters?.length > 0 || d?.bowler) && (
+        <div className="match-card">
+          {d.batters?.length > 0 && (
+            <ul aria-label="Batters" className="offline-list">
+              {d.batters.map(b => <li key={b.name}><span>{b.name}{b.on_strike ? '*' : ''}</span> <span className="num">{b.runs} ({b.balls})</span></li>)}
+            </ul>
+          )}
+          {d.bowler && <p className="match-card-line">Bowler: {d.bowler.name} <span className="num">{d.bowler.overs}-{d.bowler.runs}-{d.bowler.wickets}</span></p>}
+        </div>
       )}
-      {d?.bowler && <p>Bowler: {d.bowler.name} <span className="num">{d.bowler.overs}-{d.bowler.runs}-{d.bowler.wickets}</span></p>}
     </section>
   );
 }

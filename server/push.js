@@ -52,9 +52,13 @@ let send = (subscription, payload, keys) =>
   webpush.sendNotification(subscription, payload, { vapidDetails: keys, TTL: 300, timeout: 5000 });
 export const setSender = fn => { send = fn; };
 
-function message(ball, scoreboard, result, inningsEnded) {
-  const score = `${scoreboard.runs}/${scoreboard.wickets} (${scoreboard.overs})`;
-  if (result) return { title: 'Match over', body: `${score}. ${result.result}.` };
+function message(ball, scoreboard, result, inningsEnded, teams) {
+  const bat = teams[ball.batting_team_id] ?? '';
+  const score = `${bat} ${scoreboard.runs}/${scoreboard.wickets} (${scoreboard.overs})`.trim();
+  if (result) {
+    const outcome = result.winner ? `${teams[result.winner] ?? ''} ${result.result}`.trim() : 'Match tied';
+    return { title: 'Match over', body: `${outcome}. ${score}.` };
+  }
   if (inningsEnded) return { title: 'Innings over', body: score };
   if (ball.is_wicket) return { title: 'Wicket', body: `${ball.batter} is out. ${score}` };
   return null;
@@ -62,7 +66,9 @@ function message(ball, scoreboard, result, inningsEnded) {
 
 // Claim every user who has not been notified for 5 minutes in one statement, so two
 // events close together send one push per user.
-async function deliver(matchId, note, keys) {
+async function deliver(matchId, { ball, scoreboard, result, inningsEnded }, keys) {
+  const teams = Object.fromEntries((await pool.query('SELECT id, name FROM teams')).rows.map(t => [t.id, t.name]));
+  const note = message(ball, scoreboard, result, inningsEnded, teams);
   const { rows } = await pool.query(`
     WITH due AS (
       SELECT user_id FROM push_subscriptions GROUP BY user_id
@@ -82,7 +88,6 @@ async function deliver(matchId, note, keys) {
 // Call without await: a slow push service must never hold up the feed.
 export function notifyEvent(matchId, { ball, scoreboard, result, inningsEnded }) {
   const keys = vapid();
-  const note = keys && message(ball, scoreboard, result, inningsEnded);
-  if (!note) return;
-  deliver(matchId, note, keys).catch(() => console.error('Push delivery failed'));
+  if (!keys || !(result || inningsEnded || ball.is_wicket)) return;
+  deliver(matchId, { ball, scoreboard, result, inningsEnded }, keys).catch(() => console.error('Push delivery failed'));
 }

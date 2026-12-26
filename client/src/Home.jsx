@@ -6,7 +6,9 @@ import { loadScores, offlineLabel, saveScores } from './offline.js';
 
 const REFRESH_MS = 10_000;
 
-function MatchCard({ m, offline }) {
+// Without `linked` it is the same card as a plain block (match page offline: the heading is already there).
+export function MatchCard({ m, offline, linked = true }) {
+  const Root = linked ? 'a' : 'div';
   const live = m.status === 'live';
   const s = scoreboardFromMatch(m);
   const chase = live ? chaseOf(s) : null;
@@ -17,12 +19,12 @@ function MatchCard({ m, offline }) {
     return <span className="team-yet">Yet to bat</span>;
   };
   return (
-    <a className="match-card" href={`#/match/${encodeURIComponent(m.id)}`}>
+    <Root className="match-card" {...(linked && { href: `#/match/${encodeURIComponent(m.id)}` })}>
       <span className="match-card-top">
         <span className={`pill pill-${live && !offline ? 'live' : 'result'}`}><span className="pill-dot" aria-hidden="true" />{offline ? 'Offline' : live ? 'Live' : 'Break'}</span>
         <span className="eyebrow">Match {m.cycle} · T20 · {live ? `Innings ${m.innings}` : 'Next match soon'}</span>
       </span>
-      <span className="match-card-title">{teams[0].name} v {teams[1].name}</span>
+      {linked && <span className="match-card-title">{teams[0].name} v {teams[1].name}</span>}
       <span className="teams">
         {teams.map(t => (
           <span key={t.id} className={`team tone-${t.tone}${live && t.id === m.batting_team_id ? ' is-batting' : ''}`}>
@@ -36,8 +38,8 @@ function MatchCard({ m, offline }) {
           {m.batting_team} need <span className="num">{chase.need}</span> from <span className="num">{chase.ballsLeft}</span> balls
         </span>
       )}
-      <span className="match-card-cta">Open match centre <span aria-hidden="true">→</span></span>
-    </a>
+      {linked && <span className="match-card-cta">Open match centre <span aria-hidden="true">→</span></span>}
+    </Root>
   );
 }
 
