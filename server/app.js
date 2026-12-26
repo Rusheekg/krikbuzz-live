@@ -11,6 +11,7 @@ import { matchRoutes } from './routes/matches.js';
 import { predictionRoutes } from './routes/predictions.js';
 import { chatRoutes } from './routes/chat.js';
 import { askRoutes } from './routes/ask.js';
+import { summaryRoutes } from './routes/summary.js';
 import { pushRoutes } from './push.js';
 
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../client/dist');
@@ -36,6 +37,7 @@ export function createApp({ isAbusive } = {}) {
   predictionRoutes(matches);
   chatRoutes(matches, isAbusive);
   askRoutes(matches);
+  summaryRoutes(matches);
   app.use('/api/matches', matches);
 
   // Unknown API paths stay JSON 404s; everything else is the single-page app.

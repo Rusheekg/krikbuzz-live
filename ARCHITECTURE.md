@@ -19,6 +19,7 @@ flowchart TB
     Comm["commentary.js: 4 workers, 200 waiting"]
     Ground["grounding.js: name, number, vocabulary checks"]
     AI["ai.js: Gemini API, quotas, breakers"]
+    Sum["summary.js: innings facts in SQL, cached reword"]
     Ask["ask.js: keyword matcher or LLM type, SQL, facts"]
     Mod["moderation.js: blocklist, then LLM"]
   end
@@ -38,6 +39,8 @@ flowchart TB
   Ask -->|"classify if no regex match"| AI
   Ask --> DB
   API --> Ask
+  API -->|"GET /summary"| Sum --> DB
+  Sum --> Ground
   API --> Mod --> AI
   AI --> Google
   AI -->|"daily usage count"| DB
@@ -49,6 +52,7 @@ flowchart TB
 Request path summary:
 
 - **A ball:** timer or `POST /simulate` calls `tick()` in `server/sim.js`. The transaction locks the `matches` row, inserts the ball, updates the match, locks open predictions when an over starts, and scores the over if it just ended. Only after `COMMIT` does it broadcast `ball`, `over_scored`, `leaderboard` and `match_end`, and queue commentary.
+- **Innings summary:** `GET /api/matches/:id/summary` (`server/summary.js`) finds the latest finished innings (an earlier `(cycle, innings)`, or the current one at intermission), and computes score, top scorer, best bowler and biggest over in one SQL statement. The one-sentence score line is optionally reworded by Flash-Lite through `rephrase()` with a 1.5 s deadline; highlights are always template text. The result, including a template after an AI miss, is cached in memory per match, cycle and innings, so an innings makes at most one AI call (resets on restart). Nothing is stored in the database and no WebSocket message is sent; the client card refetches when the innings, cycle or status in `/state` changes.
 - **Commentary:** a worker builds a fact from the ball row, asks a model to rephrase it, checks the answer and writes exactly one line to `balls.commentary`. Then it broadcasts `commentary`.
 - **A fan:** loads the page, calls REST for the match list, balls, state, leaderboard, chat and prediction target, and opens one WebSocket. The home list has no socket: it refetches the match list every 10 s while open.
 

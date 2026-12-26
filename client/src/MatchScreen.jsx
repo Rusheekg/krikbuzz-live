@@ -11,6 +11,7 @@ import Predictions from './Predictions.jsx';
 import Leaderboard from './Leaderboard.jsx';
 import Chat from './Chat.jsx';
 import Ask from './Ask.jsx';
+import SummaryCard from './SummaryCard.jsx';
 import { createBus, useBus } from './bus.js';
 import { heroModel, momentOf, teamsInOrder } from './match.js';
 import { useMatchStream } from './useMatchStream.js';
@@ -213,6 +214,7 @@ function LiveMatch({ match }) {
       <Announcer bus={bus} match={match} />
       <nav className="crumbs" aria-label="Breadcrumb"><a href="#/">All matches</a></nav>
       <MatchHero match={match} model={model} ended={feed.ended} details={details.status} moment={moment} />
+      {details.value && <SummaryCard matchId={match.id} cycle={details.value.cycle} innings={details.value.innings} status={details.value.status} />}
       <div ref={tabs} className="tabs-wrap">
         <Tabs tabs={TABS} active={tab} onChange={choose} label="Match sections" prefix={PREFIX} />
       </div>

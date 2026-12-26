@@ -588,3 +588,8 @@ label { display: block; font-weight: 600; font-size: var(--fs-sm); margin-bottom
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- Innings summary card ---------- */
+.summary-card { margin-top: var(--sp-3); min-width: 0; overflow-wrap: anywhere; }
+.summary-card .panel-title { display: flex; align-items: center; gap: var(--sp-2); }
+.summary-list { margin: 0; padding-left: var(--sp-4); display: grid; gap: var(--sp-1); font-size: var(--fs-sm); color: var(--ink-2); }

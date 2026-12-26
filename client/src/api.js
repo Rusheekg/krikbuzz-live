@@ -78,3 +78,7 @@ export function socketUrl(matchId, since) {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${location.host}/ws?matchId=${encodeURIComponent(matchId)}&since=${since}`;
 }
+
+export async function fetchSummary(matchId, signal) {
+  return (await request(`${match(matchId)}/summary`, { signal, auth: false })).summary;
+}

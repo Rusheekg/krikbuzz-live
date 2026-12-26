@@ -200,7 +200,7 @@ async function compute(matchId, intent) {
 export const PHRASE_DEADLINE_MS = 1500;
 export const CLASSIFY_DEADLINE_MS = 4000;
 
-function withinDeadline(promise, ms) {
+export function withinDeadline(promise, ms) {
   let timer;
   const late = new Promise(resolve => { timer = setTimeout(resolve, ms, null); });
   return Promise.race([promise.catch(() => null), late]).finally(() => clearTimeout(timer));
