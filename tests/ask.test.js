@@ -67,6 +67,19 @@ it('does not pass questions, unsupported requests or invented facts through to t
   for (let i = 0; i < 2; i++) expect((await ask()).answer).toBe('Zev Alder is the top scorer with 12 runs.');
 });
 
+it.each([
+  ['who took the wicket', 'last_wicket'],
+  ['Who took the wicket?', 'last_wicket'],
+  ['which over is running right now', 'overs_bowled'],
+  ['Which over is going on?', 'overs_bowled'],
+  ['who was the previous bowler', 'last_over_bowler'],
+  ['top wicket taker', 'top_wicket_taker'],
+  ['Who took the wickets?', undefined],
+  ['who took the wicket of Arin Vale', undefined],
+])('maps "%s" to %s', (question, intent) => {
+  expect(matchIntent(question)).toBe(intent);
+});
+
 const refusal = { grounded: false, answer: REFUSAL };
 const wickets = 'Rune Frost is the top wicket taker with 1 wicket.';
 
